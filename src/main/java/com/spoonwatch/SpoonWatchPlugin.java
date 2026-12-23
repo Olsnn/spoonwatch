@@ -18,8 +18,6 @@ import net.runelite.api.Player;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
-import net.runelite.client.events.NpcLootReceived;
-import net.runelite.client.events.PlayerLootReceived;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.ItemStack;
 import net.runelite.client.plugins.Plugin;
@@ -75,18 +73,6 @@ public class SpoonWatchPlugin extends Plugin
 		}
 		batcher.flush(config.serverUrl(), config.groupCode());
 		log.info("SpoonWatch stopped!");
-	}
-
-	@Subscribe
-	public void onNpcLootReceived(NpcLootReceived event)
-	{
-		handleLoot("LOOT", event.getNpc().getName(), event.getItems());
-	}
-
-	@Subscribe
-	public void onPlayerLootReceived(PlayerLootReceived event)
-	{
-		handleLoot("LOOT", event.getPlayer().getName(), event.getItems());
 	}
 
 	@Subscribe
