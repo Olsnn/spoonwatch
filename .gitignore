@@ -9,3 +9,7 @@ nb-configuration.xml
 nbproject/
 *.class
 server/spoonwatch.db
+
+.env
+
+.env

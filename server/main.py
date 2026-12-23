@@ -1,7 +1,7 @@
-﻿from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, Query, Request
 from datetime import datetime, timezone
 import json
-import sqlite3
+import os, sqlite3, urllib.request
 from pathlib import Path
 
 app = FastAPI()
@@ -23,6 +23,12 @@ def init_db():
         """)
         conn.commit()
 
+env_file = Path(__file__).parent.parent / ".env"
+if env_file.exists():
+    for line in env_file.read_text().splitlines():
+        if "=" in line and not line.strip().startswith("#"):
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip())
 init_db()
 
 @app.post("/events")
@@ -48,6 +54,15 @@ async def receive_events(request: Request):
             )
         conn.commit()
 
+        url = os.getenv("DISCORD_WEBHOOK_URL", "")
+    if url:
+        min_gp = int(os.getenv("DISCORD_MIN_GP", "1000000"))
+        for ev in events:
+            if ev.get("type") == "LOOT" and ev.get("totalValue", 0) < min_gp:
+                continue
+            msg = f"**{ev.get('rsn')} - {ev.get('type')}** | {ev.get('source')} ({ev.get('totalValue', 0):,} gp)"
+            req = urllib.request.Request(url, data=json.dumps({"content": msg}).encode(), headers={"Content-Type": "application/json", "User-Agent": "SpoonWatch"}, method="POST")
+            urllib.request.urlopen(req, timeout=5)
     print(f"[{datetime.now().strftime('%H:%M:%S')}] Saved {len(events)} event(s) for group: {group_code}")
     return {"status": "ok", "received": len(events)}
 
