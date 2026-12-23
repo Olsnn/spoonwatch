@@ -1,0 +1,179 @@
+package com.spoonwatch;
+
+import com.google.inject.Provides;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import javax.inject.Inject;
+import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.ChatMessageType;
+import net.runelite.api.Client;
+import net.runelite.api.Player;
+import net.runelite.api.events.ChatMessage;
+import net.runelite.client.config.ConfigManager;
+import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.events.NpcLootReceived;
+import net.runelite.client.events.PlayerLootReceived;
+import net.runelite.client.game.ItemManager;
+import net.runelite.client.game.ItemStack;
+import net.runelite.client.plugins.Plugin;
+import net.runelite.client.util.Text;
+import net.runelite.client.plugins.PluginDescriptor;
+import net.runelite.client.plugins.loottracker.LootReceived;
+
+@Slf4j
+@PluginDescriptor(
+	name = "SpoonWatch",
+	description = "Group Ironman loot, death, and dry-streak tracker for your squad.",
+	tags = {"gim", "group", "ironman", "loot", "tracker", "spoon"}
+)
+public class SpoonWatchPlugin extends Plugin
+{
+	@Inject
+	private Client client;
+
+	@Inject
+	private SpoonWatchConfig config;
+
+	@Inject
+	private ItemManager itemManager;
+
+	@Inject
+	private EventBatcher batcher;
+
+	private ScheduledExecutorService scheduler;
+
+	@Provides
+	SpoonWatchConfig provideConfig(ConfigManager configManager)
+	{
+		return configManager.getConfig(SpoonWatchConfig.class);
+	}
+
+	@Override
+	protected void startUp()
+	{
+		log.info("SpoonWatch started!");
+		scheduler = Executors.newSingleThreadScheduledExecutor();
+		scheduler.scheduleAtFixedRate(
+			() -> batcher.flush(config.serverUrl(), config.groupCode()),
+			10, 10, TimeUnit.SECONDS
+		);
+	}
+
+	@Override
+	protected void shutDown()
+	{
+		if (scheduler != null)
+		{
+			scheduler.shutdownNow();
+		}
+		batcher.flush(config.serverUrl(), config.groupCode());
+		log.info("SpoonWatch stopped!");
+	}
+
+	@Subscribe
+	public void onNpcLootReceived(NpcLootReceived event)
+	{
+		handleLoot("LOOT", event.getNpc().getName(), event.getItems());
+	}
+
+	@Subscribe
+	public void onPlayerLootReceived(PlayerLootReceived event)
+	{
+		handleLoot("LOOT", event.getPlayer().getName(), event.getItems());
+	}
+
+	@Subscribe
+	public void onLootReceived(LootReceived event)
+	{
+		handleLoot("LOOT", event.getName(), event.getItems());
+	}
+
+	@Subscribe
+	public void onChatMessage(ChatMessage event)
+	{
+		if (!config.syncEnabled() || event.getType() != ChatMessageType.GAMEMESSAGE)
+		{
+			return;
+		}
+
+		String msg = Text.removeTags(event.getMessage());
+		if (msg.contains("New item added to your collection log:"))
+		{
+			enqueueSimpleEvent("CLOG", msg);
+		}
+		else if (msg.contains("Oh dear, you are dead!"))
+		{
+			enqueueSimpleEvent("DEATH", "Died");
+		}
+		else if (msg.contains("You have a funny feeling like you're being followed")
+			|| msg.contains("You feel something weird sneaking into your backpack"))
+		{
+			enqueueSimpleEvent("PET", msg);
+		}
+	}
+
+	private void handleLoot(String type, String source, Collection<ItemStack> items)
+	{
+		if (!config.syncEnabled() || items == null || items.isEmpty())
+		{
+			return;
+		}
+
+		List<Map<String, Object>> itemList = new ArrayList<>();
+		long totalValue = 0;
+
+		for (ItemStack item : items)
+		{
+			long price = itemManager.getItemPrice(item.getId());
+			long stackValue = price * item.getQuantity();
+			totalValue += stackValue;
+
+			Map<String, Object> entry = new HashMap<>();
+			entry.put("id", item.getId());
+			entry.put("name", itemManager.getItemComposition(item.getId()).getName());
+			entry.put("qty", item.getQuantity());
+			entry.put("value", stackValue);
+			itemList.add(entry);
+		}
+
+		if (totalValue < config.minValue())
+		{
+			return;
+		}
+
+		Map<String, Object> payload = baseEvent(type, source);
+		payload.put("items", itemList);
+		payload.put("totalValue", totalValue);
+		batcher.enqueue(payload);
+	}
+
+	private void enqueueSimpleEvent(String type, String source)
+	{
+		batcher.enqueue(baseEvent(type, source));
+	}
+
+	private Map<String, Object> baseEvent(String type, String source)
+	{
+		Player local = client.getLocalPlayer();
+		String rsn = (local != null && local.getName() != null) ? local.getName() : "Unknown";
+
+		Map<String, Object> map = new HashMap<>();
+		map.put("rsn", rsn);
+		map.put("type", type);
+		map.put("source", source != null ? source : "Unknown");
+		map.put("createdAt", Instant.now().toString());
+		return map;
+	}
+}
+
+
+
+
+
