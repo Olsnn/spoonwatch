@@ -1,5 +1,5 @@
-.gradle
-build
+.gradle/
+build/
 .idea/
 .project
 .settings/
@@ -8,8 +8,16 @@ nbactions.xml
 nb-configuration.xml
 nbproject/
 *.class
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyc
+.venv/
+venv/
+
+# Local configuration and data
+.env
 server/spoonwatch.db
-
-.env
-
-.env
+server/spoonwatch.db-wal
+server/spoonwatch.db-shm
