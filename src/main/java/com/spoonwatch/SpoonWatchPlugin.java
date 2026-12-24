@@ -1,6 +1,7 @@
 package com.spoonwatch;
 
 import com.google.inject.Provides;
+import java.awt.image.BufferedImage;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -10,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import javax.imageio.ImageIO;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
@@ -21,9 +23,13 @@ import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.ItemStack;
 import net.runelite.client.plugins.Plugin;
-import net.runelite.client.util.Text;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.loottracker.LootReceived;
+import net.runelite.client.ui.ClientToolbar;
+import net.runelite.client.ui.NavigationButton;
+import net.runelite.client.util.Text;
+import okhttp3.OkHttpClient;
+
 
 @Slf4j
 @PluginDescriptor(
@@ -45,7 +51,15 @@ public class SpoonWatchPlugin extends Plugin
 	@Inject
 	private EventBatcher batcher;
 
+	@Inject
+	private ClientToolbar clientToolbar;
+
+	@Inject
+	private OkHttpClient okHttpClient;
+
 	private ScheduledExecutorService scheduler;
+	private SpoonWatchPanel panel;
+	private NavigationButton navButton;
 
 	@Provides
 	SpoonWatchConfig provideConfig(ConfigManager configManager)
@@ -57,16 +71,42 @@ public class SpoonWatchPlugin extends Plugin
 	protected void startUp()
 	{
 		log.info("SpoonWatch started!");
+
+		panel = new SpoonWatchPanel(okHttpClient, itemManager);
+		panel.syncConfig(config.serverUrl(), config.groupCode());
+
 		scheduler = Executors.newSingleThreadScheduledExecutor();
+		panel.setOnManualRefresh(() -> scheduler.execute(() -> {
+			panel.syncConfig(config.serverUrl(), config.groupCode());
+			panel.pollEvents(config.groupCode());
+		}));
+
+		navButton = NavigationButton.builder()
+			.tooltip("SpoonWatch")
+			.icon(loadIcon())
+			.priority(5)
+			.panel(panel)
+			.build();
+		clientToolbar.addNavigation(navButton);
+
 		scheduler.scheduleAtFixedRate(
-			() -> batcher.flush(config.serverUrl(), config.groupCode()),
-			10, 10, TimeUnit.SECONDS
+			() -> {
+				batcher.flush(config.serverUrl(), config.groupCode());
+				panel.syncConfig(config.serverUrl(), config.groupCode());
+				panel.pollEvents(config.groupCode());
+			},
+			2, 15, TimeUnit.SECONDS
 		);
 	}
 
 	@Override
 	protected void shutDown()
 	{
+		if (navButton != null)
+		{
+			clientToolbar.removeNavigation(navButton);
+			navButton = null;
+		}
 		if (scheduler != null)
 		{
 			scheduler.shutdownNow();
@@ -157,9 +197,19 @@ public class SpoonWatchPlugin extends Plugin
 		map.put("createdAt", Instant.now().toString());
 		return map;
 	}
+
+	private BufferedImage loadIcon()
+	{
+		try (var in = SpoonWatchPlugin.class.getResourceAsStream("icon.png"))
+		{
+			if (in != null)
+			{
+				return ImageIO.read(in);
+			}
+		}
+		catch (Exception ignored)
+		{
+		}
+		return new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+	}
 }
-
-
-
-
-

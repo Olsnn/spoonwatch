@@ -1,0 +1,14 @@
+private BufferedImage loadIcon()
+	{
+		try (var in = SpoonWatchPlugin.class.getResourceAsStream("icon.png"))
+		{
+			if (in != null)
+			{
+				return ImageIO.read(in);
+			}
+		}
+		catch (Exception ignored)
+		{
+		}
+		return new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+	}
