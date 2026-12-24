@@ -121,22 +121,45 @@ def feed_page():
   </header>
   <div id="list">Loading...</div>
   <script>
+    function node(tag, className, text) {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      if (text !== undefined) el.textContent = text;
+      return el;
+    }
+
     async function load() {
-      const g = encodeURIComponent(document.getElementById("group").value.trim());
+      const g = document.getElementById("group").value.trim();
       if (!g) return;
-      const res = await fetch(`/events?groupCode=${g}&limit=50`);
-      const data = await res.json();
       const el = document.getElementById("list");
-      if (!data.events.length) { el.innerHTML = '<p class="meta">No events yet for this group.</p>'; return; }
-      el.innerHTML = data.events.map(ev => {
-        const items = (ev.data.items || []).map(i => `${i.name || ("Item #" + i.id)} x${i.qty}`).join(", ");
-        const val = ev.totalValue ? `${ev.totalValue.toLocaleString()} gp` : "";
-        return `<div class="card">
-          <div class="top"><span>${ev.rsn || "Unknown"} - ${ev.type || "EVENT"}</span><span>${val}</span></div>
-          <div class="meta">${ev.source || ""} | ${new Date(ev.receivedAt).toLocaleString()}</div>
-          ${items ? `<div class="items">${items}</div>` : ""}
-        </div>`;
-      }).join("");
+      try {
+        const res = await fetch(`/events?groupCode=${encodeURIComponent(g)}&limit=50`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        el.replaceChildren();
+        if (!Array.isArray(data.events) || data.events.length === 0) {
+          el.append(node("p", "meta", "No events yet for this group."));
+          return;
+        }
+        for (const ev of data.events) {
+          const card = node("div", "card");
+          const top = node("div", "top");
+          top.append(
+            node("span", "", `${ev.rsn || "Unknown"} - ${ev.type || "EVENT"}`),
+            node("span", "", ev.totalValue ? `${Number(ev.totalValue).toLocaleString()} gp` : "")
+          );
+          card.append(top);
+          card.append(node("div", "meta", `${ev.source || ""} | ${new Date(ev.receivedAt).toLocaleString()}`));
+          const items = Array.isArray(ev.data?.items) ? ev.data.items : [];
+          if (items.length) {
+            const labels = items.map(i => `${i.name || ("Item #" + i.id)} x${i.qty ?? i.quantity ?? 1}`);
+            card.append(node("div", "items", labels.join(", ")));
+          }
+          el.append(card);
+        }
+      } catch (err) {
+        el.replaceChildren(node("p", "meta", `Unable to load feed: ${err.message}`));
+      }
     }
     load();
     setInterval(load, 10000);
