@@ -73,6 +73,7 @@ private final JPanel listPanel = new JPanel();
 private final JButton feedTabBtn = new JButton("Feed");
 private final JButton boardTabBtn = new JButton("Board");
 private String serverUrl = "http://127.0.0.1:8000";
+private String apiToken = "";
 private Runnable onManualRefresh;
 private boolean showingBoard = false;
 private String selectedRsn = "ALL";
@@ -252,7 +253,7 @@ public void setOnManualRefresh(Runnable callback)
 {
 this.onManualRefresh = callback;
 }
-public void syncConfig(String serverUrl, String groupCode)
+public void syncConfig(String serverUrl, String groupCode, String apiToken)
 {
 if (serverUrl != null && !serverUrl.isBlank())
 {
@@ -260,6 +261,7 @@ this.serverUrl = serverUrl.trim()
 .replaceAll("/+$", "")
 .replaceAll("(?i)/events$", "");
 }
+this.apiToken = apiToken == null ? "" : apiToken.trim();
 SwingUtilities.invokeLater(() -> {
 if (groupInput.getText().isBlank() && groupCode != null)
 {
@@ -267,7 +269,7 @@ groupInput.setText(groupCode);
 }
 });
 }
-public void pollEvents(String fallbackGroupCode)
+public void pollEvents(String fallbackGroupCode, String apiToken)
 {
 String code = groupInput.getText().trim();
 if (code.isEmpty() && fallbackGroupCode != null)
@@ -280,13 +282,19 @@ setStatus("Set a group code");
 return;
 }
 String encoded = URLEncoder.encode(code, StandardCharsets.UTF_8);
+String token = apiToken == null ? "" : apiToken.trim();
+if (token.isEmpty())
+{
+setStatus("Set an API token");
+return;
+}
 String url = serverUrl + "/events?groupCode=" + encoded + "&limit=100";
-Request req = new Request.Builder().url(url).build();
+Request req = new Request.Builder().url(url).header("Authorization", "Bearer " + token).build();
 try (Response res = httpClient.newCall(req).execute())
 {
 if (!res.isSuccessful() || res.body() == null)
 {
-setStatus("HTTP " + res.code());
+setStatus(res.code() == 401 ? "Unauthorized: check API token" : res.code() == 403 ? "Forbidden: token/group mismatch" : "HTTP " + res.code());
 return;
 }
 String body = res.body().string();
@@ -396,7 +404,7 @@ else
 if (topRsn != null && topDrop > 0)
 {
 String headline = (topItem != null && !topItem.isEmpty() ? topItem : topSource) + " - " + topRsn;
-String sub = "from " + topSource + " (" + formatCompactGp(topDrop) + " gp)";
+String sub = "estimated value from " + topSource + " (" + formatCompactGp(topDrop) + " gp)";
 listPanel.add(buildHighlightCard("Biggest Single Drop", headline, sub, ACCENT_HYPE));
 listPanel.add(Box.createVerticalStrut(8));
 }
@@ -448,7 +456,7 @@ card.setBorder(BorderFactory.createCompoundBorder(
 BorderFactory.createMatteBorder(0, 3, 0, 0, memberColor),
 new EmptyBorder(7, 8, 7, 8)
 ));
-JLabel top = new JLabel("#" + rank + "  " + m.rsn + "  -  " + formatCompactGp(m.totalGp) + " gp");
+JLabel top = new JLabel("#" + rank + "  " + m.rsn + "  -  est. " + formatCompactGp(m.totalGp) + " gp");
 top.setFont(boldFont(12));
 top.setForeground(rank == 1 ? Color.YELLOW : memberColor);
 card.add(top);
@@ -643,7 +651,7 @@ left.setForeground(Color.WHITE);
 topLine.add(left, BorderLayout.WEST);
 if (group.totalValue > 0 || group.isLoot)
 {
-JLabel gpLabel = new JLabel(formatCompactGp(group.totalValue));
+JLabel gpLabel = new JLabel("est. " + formatCompactGp(group.totalValue));
 gpLabel.setFont(boldFont(11));
 gpLabel.setForeground(group.totalValue >= HIGH_VALUE_GP ? ACCENT_HYPE : ColorScheme.LIGHT_GRAY_COLOR);
 gpLabel.setToolTipText(GP_FORMAT.format(group.totalValue) + " gp");

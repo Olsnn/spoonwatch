@@ -60,10 +60,11 @@ public class EventBatcher
         log.warn("[SpoonWatch] Requeued {} events; queue depth is now {}", batch.size(), queue.size());
     }
 
-    public void flush(String serverUrl, String groupCode)
+    public void flush(String serverUrl, String groupCode, String apiToken)
     {
         if (queue.isEmpty() || groupCode == null || groupCode.trim().isEmpty()
-            || serverUrl == null || serverUrl.trim().isEmpty())
+            || serverUrl == null || serverUrl.trim().isEmpty()
+            || apiToken == null || apiToken.trim().isEmpty())
         {
             return;
         }
@@ -85,6 +86,7 @@ public class EventBatcher
         String payload = gson.toJson(wrapper);
         Request request = new Request.Builder()
             .url(serverUrl.trim())
+            .header("Authorization", "Bearer " + apiToken.trim())
             .post(RequestBody.create(JSON, payload))
             .build();
 
