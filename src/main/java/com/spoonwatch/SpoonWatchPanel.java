@@ -329,9 +329,7 @@ public class SpoonWatchPanel extends PluginPanel
 	{
 		if (serverUrl != null && !serverUrl.isBlank())
 		{
-			this.serverUrl = serverUrl.trim()
-				.replaceAll("/+$", "")
-				.replaceAll("(?i)/events$", "");
+			this.serverUrl = ServerUrls.normalizeBase(serverUrl);
 		}
 		this.apiToken = apiToken == null ? "" : apiToken.trim();
 		SwingUtilities.invokeLater(() -> {
@@ -362,7 +360,7 @@ public class SpoonWatchPanel extends PluginPanel
 			setStatus("Set an API token");
 			return;
 		}
-		String url = serverUrl + "/events?groupCode=" + encoded + "&limit=100";
+		String url = ServerUrls.events(serverUrl) + "?groupCode=" + encoded + "&limit=100";
 		Request req = new Request.Builder().url(url).header("Authorization", "Bearer " + token).build();
 		try (Response res = httpClient.newCall(req).execute())
 		{
@@ -405,7 +403,7 @@ public class SpoonWatchPanel extends PluginPanel
 	private void renderBoard(JsonArray events, String code, int rawCount)
 	{
 		String encodedCode = URLEncoder.encode(code, StandardCharsets.UTF_8);
-		String url = serverUrl + "/leaderboard?groupCode=" + encodedCode + "&range=" + boardRange;
+		String url = ServerUrls.leaderboard(serverUrl) + "?groupCode=" + encodedCode + "&range=" + boardRange;
 		Request req = new Request.Builder().url(url).header("Authorization", "Bearer " + apiToken).build();
 		try (Response res = httpClient.newCall(req).execute())
 		{
