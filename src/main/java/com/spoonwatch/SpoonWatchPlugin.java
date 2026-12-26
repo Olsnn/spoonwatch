@@ -87,18 +87,18 @@ public class SpoonWatchPlugin extends Plugin
 		scheduler = Executors.newSingleThreadScheduledExecutor();
 		final ScheduledExecutorService activeScheduler = scheduler;
 		panel.setBackgroundRunner(task -> {
-			if (activeScheduler != null && !activeScheduler.isShutdown())
-			{
-				try
-				{
-					activeScheduler.execute(task);
-					return;
-				}
-				catch (RejectedExecutionException ignored)
-				{
-				}
-			}
-			SwingUtilities.invokeLater(task);
+		    if (activeScheduler != null && !activeScheduler.isShutdown())
+		    {
+		        try
+		        {
+		            activeScheduler.execute(task);
+		            return;
+		        }
+		        catch (RejectedExecutionException ignored)
+		        {
+		        }
+		    }
+		    SwingUtilities.invokeLater(task);
 		});
 		panel.setOnManualRefresh(() -> scheduler.execute(() -> {
 			panel.syncConfig(config.serverUrl(), config.groupCode(), config.apiToken());
