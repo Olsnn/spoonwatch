@@ -1,6 +1,7 @@
 package com.spoonwatch;
 
 import com.google.inject.Provides;
+import com.google.gson.Gson;
 import java.awt.image.BufferedImage;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -41,6 +42,9 @@ import okhttp3.OkHttpClient;
 public class SpoonWatchPlugin extends Plugin
 {
 	@Inject
+	private Gson gson;
+
+	@Inject
 	private Client client;
 
 	@Inject
@@ -73,7 +77,7 @@ public class SpoonWatchPlugin extends Plugin
 	{
 		log.info("SpoonWatch started!");
 
-		panel = new SpoonWatchPanel(okHttpClient, itemManager);
+		panel = new SpoonWatchPanel(okHttpClient, itemManager, gson);
 		panel.syncConfig(config.serverUrl(), config.groupCode(), config.apiToken());
 
 		scheduler = Executors.newSingleThreadScheduledExecutor();
