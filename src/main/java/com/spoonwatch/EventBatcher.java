@@ -144,10 +144,11 @@ public class EventBatcher
             return;
         }
 
-        long generation = queueGeneration.get();
+        long generation;
         List<Map<String, Object>> batch = new ArrayList<>();
         synchronized (queue)
         {
+            generation = queueGeneration.get();
             while (batch.size() < MAX_BATCH_SIZE && !queue.isEmpty())
             {
                 batch.add(queue.removeFirst());
@@ -198,7 +199,7 @@ public class EventBatcher
                         if (status == 401 || status == 403) { authPaused.set(true); log.error("[SpoonWatch] Delivery paused after HTTP {}; check token/group configuration.", status); }
                         else if (status == 404) { badEndpoint.set(true); log.error("[SpoonWatch] Delivery paused: event endpoint returned 404."); }
                         else if (status == 422) { permanentRejectedCount.addAndGet(batch.size()); log.error("[SpoonWatch] Quarantined {} rejected events: {}", batch.size(), batch.stream().map(e -> String.valueOf(e.get("eventId"))).collect(java.util.stream.Collectors.joining(", "))); }
-                        else { log.warn("[SpoonWatch] Transient HTTP {}; retaining {} events", status, batch.size()); requeue(batch); }
+                        else { log.warn("[SpoonWatch] Transient HTTP {}; retaining {} events", status, batch.size()); requeue(batch, generation); }
                         return;
                     }
                     sentCount.addAndGet(batch.size());
