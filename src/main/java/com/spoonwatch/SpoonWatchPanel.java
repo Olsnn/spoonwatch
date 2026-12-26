@@ -89,6 +89,7 @@ public class SpoonWatchPanel extends PluginPanel
 	private volatile String serverUrl = "http://127.0.0.1:8000";
 	private volatile String apiToken = "";
 	private volatile String groupInputSnapshot = "";
+	private volatile boolean serverConfigValid = true;
 	private Runnable onManualRefresh;
 	private Consumer<Runnable> backgroundRunner;
 	private volatile boolean showingBoard = false;
@@ -375,9 +376,11 @@ public class SpoonWatchPanel extends PluginPanel
 		}
 		catch (IllegalArgumentException ex)
 		{
+			serverConfigValid = false;
 			setStatus("Invalid server URL: " + ex.getMessage());
 			return;
 		}
+		serverConfigValid = true;
 		this.apiToken = apiToken == null ? "" : apiToken.trim();
 		SwingUtilities.invokeLater(() -> {
 			if (groupInputSnapshot.isBlank() && groupCode != null)
@@ -387,8 +390,11 @@ public class SpoonWatchPanel extends PluginPanel
 		});
 	}
 
+	public boolean hasValidServerConfig() { return serverConfigValid; }
+
 	public void pollEvents(String fallbackGroupCode, String apiToken)
 	{
+		if (!serverConfigValid) { return; }
 		String code = groupInputSnapshot;
 		if (code.isEmpty() && fallbackGroupCode != null)
 		{
