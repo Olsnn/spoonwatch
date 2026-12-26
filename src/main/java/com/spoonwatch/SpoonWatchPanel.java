@@ -283,6 +283,7 @@ return;
 }
 String encoded = URLEncoder.encode(code, StandardCharsets.UTF_8);
 String token = apiToken == null ? "" : apiToken.trim();
+this.apiToken = token;
 if (token.isEmpty())
 {
 setStatus("Set an API token");
@@ -328,98 +329,70 @@ renderGroups(grouped, code, visible.size(), rawCount);
 }
 private void renderBoard(JsonArray events, String code, int rawCount)
 {
-Map<String, MemberStats> statsMap = new LinkedHashMap<>();
-String bestRsn = null;
-String bestItem = null;
-String bestSource = "";
-long bestDrop = 0L;
-for (JsonElement el : events)
+String url = serverUrl + "/leaderboard?range=7d";
+Request req = new Request.Builder().url(url).header("Authorization", "Bearer " + apiToken).build();
+try (Response res = httpClient.newCall(req).execute())
 {
-if (!el.isJsonObject())
+if (!res.isSuccessful() || res.body() == null)
 {
-continue;
+setStatus(res.code() == 401 ? "Unauthorized: check API token" : res.code() == 403 ? "Forbidden: token/group mismatch" : "Leaderboard HTTP " + res.code());
+return;
 }
-JsonObject ev = el.getAsJsonObject();
-String rsn = optString(ev, "rsn", "Unknown");
-String type = optString(ev, "type", optString(ev, "event_type", "EVENT")).toUpperCase(Locale.ROOT);
-String source = optString(ev, "source", "Unknown");
-long totalValue = extractTotalValue(ev);
-MemberStats s = statsMap.computeIfAbsent(rsn, MemberStats::new);
-s.events++;
-s.totalGp += totalValue;
-if (type.contains("CLOG") || type.contains("PET"))
-{
-s.clogsAndPets++;
-}
-if (type.contains("DEATH"))
-{
-s.deaths++;
-}
-Map<Integer, ItemEntry> evItems = new LinkedHashMap<>();
-appendItems(evItems, ev);
-ItemEntry topItem = null;
-for (ItemEntry item : evItems.values())
-{
-if (topItem == null || item.value > topItem.value)
-{
-topItem = item;
-}
-}
-long candidateValue = topItem != null && topItem.value > 0 ? topItem.value : totalValue;
-String candidateLabel = topItem != null && topItem.value > 0
-? (topItem.qty > 1 ? topItem.name + " x" + formatCompactQty(topItem.qty) : topItem.name)
-: source;
-if (candidateValue > s.bestDrop)
-{
-s.bestDrop = candidateValue;
-s.bestItem = candidateLabel;
-s.bestSource = source;
-}
-if (candidateValue > bestDrop)
-{
-bestDrop = candidateValue;
-bestRsn = rsn;
-bestItem = candidateLabel;
-bestSource = source;
-}
-}
-List<MemberStats> ranked = new ArrayList<>(statsMap.values());
-ranked.sort(Comparator.comparingLong((MemberStats m) -> m.totalGp).reversed());
-final String topRsn = bestRsn;
-final String topItem = bestItem;
-final String topSource = bestSource;
-final long topDrop = bestDrop;
+JsonObject root = GSON.fromJson(res.body().string(), JsonObject.class);
+JsonObject categories = root != null && root.has("categories") && root.get("categories").isJsonObject()
+? root.getAsJsonObject("categories") : new JsonObject();
 SwingUtilities.invokeLater(() -> {
 listPanel.removeAll();
-if (ranked.isEmpty())
+JsonObject spoon = root != null && root.has("latestSpoon") && root.get("latestSpoon").isJsonObject()
+? root.getAsJsonObject("latestSpoon") : null;
+if (spoon != null)
 {
-JLabel empty = new JLabel("No stats for " + code);
-empty.setFont(regularFont(12));
-empty.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
-empty.setBorder(new EmptyBorder(8, 4, 8, 4));
-listPanel.add(empty);
-}
-else
-{
-if (topRsn != null && topDrop > 0)
-{
-String headline = (topItem != null && !topItem.isEmpty() ? topItem : topSource) + " - " + topRsn;
-String sub = "estimated value from " + topSource + " (" + formatCompactGp(topDrop) + " gp)";
-listPanel.add(buildHighlightCard("Biggest Single Drop", headline, sub, ACCENT_HYPE));
+String headline = optString(spoon, "player", "Unknown") + " - " + optString(spoon, "source", "Unknown");
+String detail = optString(spoon, "itemsSummary", "") + " (" + formatCompactGp(optLong(spoon, "value", 0)) + " gp)";
+listPanel.add(buildHighlightCard("LATEST SPOON", headline, detail, ACCENT_HYPE));
 listPanel.add(Box.createVerticalStrut(8));
 }
-int rank = 1;
-for (MemberStats m : ranked)
+String[][] sections = {
+{"BIGGEST BANKROLLER", "bankroller", "estimatedGp"},
+{"THE SPOON AWARD", "spoon", "bestDropValue"},
+{"MOST ACTIVE", "mostActive", "eventCount"},
+{"MOST DEATHS / WALL OF SHAME", "mostDeaths", "deathCount"}
+};
+for (String[] section : sections)
 {
-listPanel.add(buildMemberCard(rank++, m));
+listPanel.add(buildHighlightCard(section[0], "", "", ACCENT_HYPE));
+JsonArray ranks = categories.has(section[1]) && categories.get(section[1]).isJsonArray()
+? categories.getAsJsonArray(section[1]) : new JsonArray();
+int rank = 1;
+for (JsonElement element : ranks)
+{
+if (!element.isJsonObject()) continue;
+JsonObject player = element.getAsJsonObject();
+String name = optString(player, "player", "Unknown");
+long score = optLong(player, section[2], 0);
+String suffix = "estimatedGp".equals(section[2]) || "bestDropValue".equals(section[2])
+? formatCompactGp(score) + " gp"
+: score + ("eventCount".equals(section[2]) ? " events" : " deaths");
+if ("spoon".equals(section[1])) suffix += " · " + optLong(player, "clogPetCount", 0) + " CLOG/PET";
+if ("mostDeaths".equals(section[1]) && player.has("mostRecentDeath") && player.get("mostRecentDeath").isJsonObject())
+{
+JsonObject death = player.getAsJsonObject("mostRecentDeath");
+suffix += " · " + optString(death, "source", "recent death");
+}
+listPanel.add(buildHighlightCard("#" + rank++ + " " + name, suffix, "", colorForRsn(name)));
+}
 listPanel.add(Box.createVerticalStrut(6));
 }
-}
-String scope = "ALL".equals(selectedRsn) ? "" : " [" + selectedRsn + "]";
-statusLabel.setText(code + scope + " (" + events.size() + "/" + rawCount + ")");
+statusLabel.setText(code + " · " + optString(root, "range", "7d") + " leaderboard");
 listPanel.revalidate();
 listPanel.repaint();
 });
+}
+catch (Exception ex)
+{
+log.debug("SpoonWatch leaderboard fetch failed", ex);
+setStatus("Leaderboard offline / error");
+}
 }
 private JPanel buildHighlightCard(String title, String winner, String value, Color accent)
 {

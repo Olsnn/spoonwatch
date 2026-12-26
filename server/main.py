@@ -531,79 +531,135 @@ def get_events(
     }
 
 
+@app.get("/leaderboard")
+def get_leaderboard(
+    range: Literal["7d", "30d", "all"] = Query("7d"),
+    authorization_groups: set = Depends(authorized_groups),
+):
+    # The token selects exactly one group; no caller-supplied group selector is exposed.
+    if len(authorization_groups) != 1:
+        raise HTTPException(status_code=403, detail="Token must identify exactly one group")
+    group_code = next(iter(authorization_groups))
+    now = datetime.now(timezone.utc)
+    cutoff = None if range == "all" else (now - timedelta(days=7 if range == "7d" else 30)).isoformat()
+    sql = """SELECT rsn, event_type, source, total_value, payload_json, received_at
+             FROM events WHERE group_code = ?"""
+    params = [group_code]
+    if cutoff:
+        sql += " AND received_at >= ?"
+        params.append(cutoff)
+    sql += " ORDER BY received_at DESC, id DESC"
+    with sqlite3.connect(DB_PATH, timeout=10) as conn:
+        rows = conn.execute(sql, params).fetchall()
+
+    players = {}
+    latest = None
+    total_gp = deaths = clog_pet = 0
+    for rsn, event_type, source, value, payload_json, received_at in rows:
+        name = rsn or "Unknown"
+        kind = (event_type or "EVENT").upper()
+        gp = int(value or 0)
+        payload = json.loads(payload_json or "{}")
+        items = payload.get("items") if isinstance(payload, dict) else []
+        if not isinstance(items, list):
+            items = []
+        summary = ", ".join(
+            f"{str(item.get('name') or ('Item #' + str(item.get('id', '?'))))} x{item.get('qty', 1)}"
+            for item in items[:4] if isinstance(item, dict)
+        )
+        if len(items) > 4:
+            summary += f" +{len(items) - 4} more"
+        total_gp += gp
+        stats = players.setdefault(name, {
+            "player": name, "estimatedGp": 0, "eventCount": 0, "clogPetCount": 0,
+            "deathCount": 0, "bestDropValue": 0, "bestDropSource": None,
+            "mostRecentDeath": None,
+        })
+        stats["eventCount"] += 1
+        stats["estimatedGp"] += gp
+        if kind in ("CLOG", "PET"):
+            stats["clogPetCount"] += 1
+            clog_pet += 1
+        if kind == "DEATH":
+            stats["deathCount"] += 1
+            deaths += 1
+            if stats["mostRecentDeath"] is None:
+                stats["mostRecentDeath"] = {"source": source, "timestamp": received_at}
+        if kind in ("LOOT", "CLOG", "PET") and gp > stats["bestDropValue"]:
+            stats["bestDropValue"] = gp
+            stats["bestDropSource"] = source
+        if kind in ("LOOT", "CLOG", "PET") and (latest is None or gp > latest["value"]):
+            latest = {
+                "player": name, "source": source, "itemsSummary": summary,
+                "value": gp, "timestamp": received_at, "type": kind,
+            }
+
+    bankroller = sorted(players.values(), key=lambda p: (-p["estimatedGp"], p["player"].lower()))
+    spoon = sorted(players.values(), key=lambda p: (-p["bestDropValue"], -p["clogPetCount"], p["player"].lower()))
+    active = sorted(players.values(), key=lambda p: (-p["eventCount"], p["player"].lower()))
+    wall = sorted(players.values(), key=lambda p: (-p["deathCount"], p["player"].lower()))
+    return {
+        "range": range,
+        "latestSpoon": latest,
+        "groupTotals": {
+            "totalEvents": len(rows), "totalEstimatedGp": total_gp,
+            "clogPetCount": clog_pet, "totalDeaths": deaths,
+        },
+        "categories": {
+            "bankroller": bankroller, "spoon": spoon,
+            "mostActive": active, "mostDeaths": wall,
+        },
+    }
+
+
 @app.get("/feed", response_class=HTMLResponse)
 def feed_page():
-    return """<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SpoonWatch Feed</title>
-  <style>
-    body { font-family: system-ui, sans-serif; background: #141414; color: #eaeaea; max-width: 820px; margin: 2rem auto; padding: 0 1rem; }
-    header { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: 1.5rem; }
-    h1 { width: 100%; margin: 0 0 .5rem; font-size: 1.4rem; color: #f0c040; }
-    input, button { padding: .5rem .7rem; border-radius: 6px; border: 1px solid #444; background: #222; color: #eee; }
-    button { background: #f0c040; color: #111; font-weight: 600; cursor: pointer; border: 0; }
-    .card { background: #1e1e1e; border: 1px solid #2c2c2c; border-radius: 8px; padding: .85rem 1rem; margin-bottom: .75rem; }
-    .top { display: flex; justify-content: space-between; gap: 1rem; font-weight: 600; }
-    .meta { font-size: .82rem; color: #999; }
-    .items { font-size: .9rem; margin-top: .4rem; color: #ccc; }
-  </style>
-</head>
-<body>
-  <header>
-    <h1>SpoonWatch Feed</h1>
-    <input id="group" autocomplete="off" placeholder="Group code" aria-label="Group code">
-    <input id="token" type="password" autocomplete="off" placeholder="API token" aria-label="API token">
-    <button id="refresh">Refresh</button>
-  </header>
-  <p id="status" class="meta">Enter your group code and API token to load the feed. The token is kept only in this page's memory.</p>
-  <div id="list"></div>
-  <script>
-    const node = (tag, className, text) => {
-      const el = document.createElement(tag);
-      if (className) el.className = className;
-      if (text !== undefined) el.textContent = text;
-      return el;
-    };
-    async function load() {
-      const group = document.getElementById("group").value.trim();
-      const token = document.getElementById("token").value.trim();
-      const status = document.getElementById("status");
-      const list = document.getElementById("list");
-      if (!group || !token) { status.textContent = "Enter both group code and API token."; return; }
-      try {
-        const url = "/events?groupCode=" + encodeURIComponent(group) + "&limit=50";
-        const response = await fetch(url, { headers: { "Authorization": "Bearer " + token } });
-        if (response.status === 401) throw new Error("Unauthorized: check your API token.");
-        if (response.status === 403) throw new Error("Forbidden: this token is not authorized for that group.");
-        if (!response.ok) throw new Error("HTTP " + response.status);
-        const data = await response.json();
-        list.replaceChildren();
-        for (const event of (Array.isArray(data.events) ? data.events : [])) {
-          const card = node("div", "card");
-          const top = node("div", "top");
-          top.append(node("span", "", (event.rsn || "Unknown") + " - " + (event.type || "EVENT")));
-          top.append(node("span", "", event.totalValue ? Number(event.totalValue).toLocaleString() + " gp est." : ""));
-          card.append(top);
-          card.append(node("div", "meta", (event.source || "") + " | " + new Date(event.receivedAt).toLocaleString()));
-          const items = Array.isArray(event.data && event.data.items) ? event.data.items : [];
-          if (items.length) {
-            const labels = items.map(item => (item.name || ("Item #" + item.id)) + " x" + (item.qty ?? item.quantity ?? 1));
-            card.append(node("div", "items", labels.join(", ")));
-          }
-          list.append(card);
-        }
-        status.textContent = "Loaded " + (data.events || []).length + " event(s).";
-      } catch (error) {
-        list.replaceChildren();
-        status.textContent = error.message;
-      }
-    }
-    document.getElementById("refresh").addEventListener("click", load);
-    document.getElementById("group").addEventListener("keydown", event => { if (event.key === "Enter") load(); });
-    document.getElementById("token").addEventListener("keydown", event => { if (event.key === "Enter") load(); });
-  </script>
-</body>
-</html>"""
+    return """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SpoonWatch</title><style>
+:root{color-scheme:dark;--bg:#101318;--panel:#191f28;--line:#2a3442;--muted:#9aa7b7;--gold:#f4c65e;--green:#59d6a2;--purple:#b69cff;--red:#ff7777}
+*{box-sizing:border-box}body{font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:#edf2f8;max-width:980px;margin:28px auto;padding:0 16px}
+h1{font-size:24px;margin:0;color:var(--gold)}.sub{color:var(--muted);margin:3px 0 18px}
+header,.toolbar,.tabs,.filters{display:flex;gap:8px;align-items:center;flex-wrap:wrap}header{margin-bottom:18px}
+input,select,button{background:#202834;color:#eaf0f7;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+button{cursor:pointer}button.active{background:#f4c65e;color:#161616;border-color:#f4c65e;font-weight:700}
+.tabs{border-bottom:1px solid var(--line);margin:16px 0;padding-bottom:10px}.tab{font-weight:700}
+.toolbar{margin:12px 0}.filters{margin:10px 0 16px}.filters button{font-size:12px;padding:6px 9px}
+.meta{color:var(--muted);font-size:12px}.card,.spotlight,.podium{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:12px;margin:8px 0}
+.event{display:grid;grid-template-columns:1fr auto;gap:4px 12px}.event strong{font-size:14px}.event .source{font-weight:750}.value{font-weight:800;white-space:nowrap}.gp-muted{color:#8b96a5}.gp-light{color:#dce8f8}.gp-gold{color:#f4c65e}.gp-hype{color:#ffdc77}.items{grid-column:1/-1;color:#b9c4d2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.event-meta{grid-column:1/-1}
+.spotlight{border-color:#8b6a28;background:linear-gradient(120deg,#2b261b,#191f28)}.spotlight h2{margin:0 0 6px;color:var(--gold);font-size:14px}.spotlight .big{font-size:23px;font-weight:850}
+.boards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.podium h3{font-size:14px;margin:0 0 10px;color:var(--gold)}.rank{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-top:1px solid var(--line)}.rank:first-of-type{border:0}.rank b{color:#fff}.empty{color:var(--muted);padding:20px;text-align:center}
+@media(max-width:620px){.boards{grid-template-columns:1fr}body{margin:16px auto}header input{flex:1;min-width:130px}}
+</style></head><body>
+<header><div><h1>SpoonWatch</h1><div class="sub">Group loot, legendary spoons and questionable deaths.</div></div>
+<input id="group" autocomplete="off" placeholder="Group code" aria-label="Group code"><input id="token" type="password" autocomplete="off" placeholder="API token" aria-label="API token"><button id="refresh">Refresh</button></header>
+<div id="status" class="meta">Enter your group code and API token. The token stays in this page's memory.</div>
+<nav class="tabs"><button class="tab active" id="feedTab">Feed</button><button class="tab" id="boardTab">Leaderboard</button></nav>
+<section id="feedView"><div class="filters"><select id="player"><option value="all">All players</option></select>
+<button data-type="all" class="active">All</button><button data-type="clog">CLOG / Pets</button><button data-type="high">High Value 100k+</button><button data-type="death">Deaths</button>
+<select id="feedRange"><option value="today">Today</option><option value="7d" selected>7d</option><option value="all">All-time</option></select></div><div id="feedList"></div></section>
+<section id="boardView" hidden><div class="filters"><button data-range="7d" class="active">This Week</button><button data-range="30d">This Month</button><button data-range="all">All-Time</button></div><div id="boardList"></div></section>
+<script>
+const $=id=>document.getElementById(id), node=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e};
+let events=[],board=null,activeTab="feed",typeFilter="all",boardRange="7d";
+const token=()=> $("token").value.trim(),group=()=> $("group").value.trim();
+const gp=n=>Number(n||0).toLocaleString()+" gp";
+function relative(t){const d=Date.now()-new Date(t).getTime();if(!Number.isFinite(d))return "time unknown";const m=Math.max(0,Math.floor(d/60000));return m<1?"just now":m<60?m+"m ago":m<1440?Math.floor(m/60)+"h ago":Math.floor(m/1440)+"d ago"}
+function gpClass(e){const n=Number(e.totalValue||0);return e.type==="CLOG"||e.type==="PET"||n>=10000000?"gp-hype":n>=1000000?"gp-gold":n>=10000?"gp-light":"gp-muted"}
+async function api(path){const r=await fetch(path,{headers:{Authorization:"Bearer "+token()}});if(r.status===401)throw Error("Unauthorized: check API token.");if(r.status===403)throw Error("Forbidden: token is not authorized for this group.");if(!r.ok)throw Error("HTTP "+r.status);return r.json()}
+function renderFeed(){const list=$("feedList");list.replaceChildren();const player=$("player").value,range=$("feedRange").value,now=new Date();const cutoff=range==="today"?new Date(now.getFullYear(),now.getMonth(),now.getDate()):range==="7d"?new Date(Date.now()-7*86400000):null;
+const filtered=events.filter(e=>(player==="all"||e.rsn===player)&&(!cutoff||new Date(e.receivedAt)>=cutoff)&& (typeFilter==="all"||(typeFilter==="clog"&&["CLOG","PET"].includes(e.type))||(typeFilter==="high"&&Number(e.totalValue)>=100000)||(typeFilter==="death"&&e.type==="DEATH")));
+if(!filtered.length){list.append(node("div","empty","No events match these filters."));return}
+for(const e of filtered){const card=node("article","card event"),left=node("div"),right=node("div","value "+gpClass(e),e.totalValue?gp(e.totalValue):"—");left.append(node("span","meta",e.type+" · "+(e.rsn||"Unknown")+" · "),node("strong","source",e.source||"Unknown source"));card.append(left,right);
+const items=Array.isArray(e.data&&e.data.items)?e.data.items:[];const summary=items.map(i=>(i.name||("Item #"+i.id))+" ×"+(i.qty??1)).join(", ");card.append(node("div","items",summary||"No item details"));card.append(node("div","meta event-meta",relative(e.receivedAt)));list.append(card)}
+}
+function rankCard(title,rows,metric){const card=node("article","podium");card.append(node("h3","",title));if(!rows||!rows.length){card.append(node("div","meta","No rankings yet"));return card}rows.slice(0,5).forEach((p,i)=>{const r=node("div","rank");r.append(node("span","",String(i+1)+". "+p.player),node("b","",metric(p)));card.append(r)});return card}
+function renderBoard(){const root=$("boardList");root.replaceChildren();if(!board){root.append(node("div","empty","No leaderboard data."));return}
+const s=board.latestSpoon,spot=node("article","spotlight");spot.append(node("h2","","LATEST SPOON"));if(s){spot.append(node("div","big","🪄 "+s.player+" · "+gp(s.value)),node("div","",s.source+" — "+(s.itemsSummary||s.type)),node("div","meta",relative(s.timestamp)+" · "+new Date(s.timestamp).toLocaleString()))}else spot.append(node("div","meta","No drops in this timeframe."));root.append(spot);
+const c=board.categories||{},wrap=node("div","boards");wrap.append(rankCard("Biggest Bankroller",c.bankroller,p=>gp(p.estimatedGp)),rankCard("The Spoon Award",c.spoon,p=>gp(p.bestDropValue)+" · "+p.clogPetCount+" CLOG/PET"),rankCard("Most Active",c.mostActive,p=>p.eventCount+" events"),rankCard("Most Deaths / Wall of Shame",c.mostDeaths,p=>p.deathCount+" deaths"+(p.mostRecentDeath?" · "+p.mostRecentDeath.source:"")));root.append(wrap)}
+async function load(){if(!group()||!token()){$("status").textContent="Enter both group code and API token.";return}try{$("status").textContent="Loading…";const d=await api("/events?groupCode="+encodeURIComponent(group())+"&limit=200");events=Array.isArray(d.events)?d.events:[];const names=[...new Set(events.map(e=>e.rsn||"Unknown"))].sort();const old=$("player").value;$("player").replaceChildren(node("option","","All players"));$("player").firstChild.value="all";names.forEach(n=>{const o=node("option","",n);o.value=n;$("player").append(o)});$("player").value=names.includes(old)?old:"all";if(activeTab==="feed")renderFeed();await loadBoard();$("status").textContent="Loaded "+events.length+" events."}catch(e){$("status").textContent=e.message;$("feedList").replaceChildren();$("boardList").replaceChildren()}}
+async function loadBoard(){try{board=await api("/leaderboard?range="+boardRange);renderBoard()}catch(e){$("status").textContent=e.message}}
+$("refresh").addEventListener("click",load);$("feedTab").addEventListener("click",()=>{activeTab="feed";$("feedView").hidden=false;$("boardView").hidden=true;$("feedTab").classList.add("active");$("boardTab").classList.remove("active")});$("boardTab").addEventListener("click",()=>{activeTab="board";$("feedView").hidden=true;$("boardView").hidden=false;$("boardTab").classList.add("active");$("feedTab").classList.remove("active");loadBoard()});
+$("player").addEventListener("change",renderFeed);$("feedRange").addEventListener("change",renderFeed);document.querySelectorAll("[data-type]").forEach(b=>b.addEventListener("click",()=>{typeFilter=b.dataset.type;document.querySelectorAll("[data-type]").forEach(x=>x.classList.toggle("active",x===b));renderFeed()}));document.querySelectorAll("[data-range]").forEach(b=>b.addEventListener("click",()=>{boardRange=b.dataset.range;document.querySelectorAll("[data-range]").forEach(x=>x.classList.toggle("active",x===b));loadBoard()}));
+["group","token"].forEach(id=>$(id).addEventListener("keydown",e=>{if(e.key==="Enter")load()}));
+</script></body></html>"""
