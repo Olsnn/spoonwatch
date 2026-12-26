@@ -69,6 +69,10 @@ public class SpoonWatchPlugin extends Plugin
 	private ScheduledFuture<?> pollTask;
 	private SpoonWatchPanel panel;
 	private NavigationButton navButton;
+	private volatile boolean stopping;
+	private String lastServerUrl;
+	private String lastGroupCode;
+	private String lastApiToken;
 
 	@Provides
 	SpoonWatchConfig provideConfig(ConfigManager configManager)
@@ -80,70 +84,102 @@ public class SpoonWatchPlugin extends Plugin
 	protected void startUp()
 	{
 		log.info("SpoonWatch started!");
-
-		panel = new SpoonWatchPanel(okHttpClient, itemManager, gson);
-		panel.syncConfig(config.serverUrl(), config.groupCode(), config.apiToken());
+		stopping = false;
+		final SpoonWatchPanel activePanel = new SpoonWatchPanel(okHttpClient, itemManager, gson);
+		panel = activePanel;
+		activePanel.syncConfig(config.serverUrl(), config.groupCode(), config.apiToken());
 
 		scheduler = Executors.newSingleThreadScheduledExecutor();
 		final ScheduledExecutorService activeScheduler = scheduler;
-		panel.setBackgroundRunner(task -> {
-		    if (activeScheduler != null && !activeScheduler.isShutdown())
-		    {
-		        try
-		        {
-		            activeScheduler.execute(task);
-		            return;
-		        }
-		        catch (RejectedExecutionException ignored)
-		        {
-		        }
-		    }
-		    SwingUtilities.invokeLater(task);
+		activePanel.setBackgroundRunner(task -> {
+			if (stopping) { return; }
+			try { activeScheduler.execute(() -> { if (!stopping) { task.run(); } }); }
+			catch (RejectedExecutionException ignored) { }
 		});
-		panel.setOnManualRefresh(() -> scheduler.execute(() -> {
-			panel.syncConfig(config.serverUrl(), config.groupCode(), config.apiToken());
-			if (config.syncEnabled())
+		activePanel.setOnManualRefresh(() -> {
+			try
 			{
-				panel.pollEvents(config.groupCode(), config.apiToken());
+				activeScheduler.execute(() -> {
+					if (stopping) { return; }
+					syncPanelConfiguration(activePanel);
+					if (config.syncEnabled())
+					{
+						activePanel.pollEvents(config.groupCode(), config.apiToken());
+					}
+					else { batcher.clearQueue(); }
+				});
 			}
-		}));
+			catch (RejectedExecutionException ignored) { }
+		});
 
 		navButton = NavigationButton.builder()
 			.tooltip("SpoonWatch")
 			.icon(loadIcon())
 			.priority(5)
-			.panel(panel)
+			.panel(activePanel)
 			.build();
 		clientToolbar.addNavigation(navButton);
 
-		pollTask = scheduler.scheduleAtFixedRate(
-			() -> {
-				panel.syncConfig(config.serverUrl(), config.groupCode(), config.apiToken());
-				if (config.syncEnabled())
+		pollTask = activeScheduler.scheduleAtFixedRate(() -> {
+			if (stopping) { return; }
+			syncPanelConfiguration(activePanel);
+			if (config.syncEnabled())
+			{
+				try
 				{
 					batcher.flush(config.serverUrl(), config.groupCode(), config.apiToken());
-					panel.pollEvents(config.groupCode(), config.apiToken());
+					activePanel.pollEvents(config.groupCode(), config.apiToken());
 				}
-			},
-			2, 15, TimeUnit.SECONDS
-		);
+				catch (RuntimeException ex)
+				{
+					log.warn("SpoonWatch polling skipped due to invalid configuration", ex);
+					activePanel.setStatus("Check SpoonWatch configuration");
+				}
+			}
+			else { batcher.clearQueue(); }
+		}, 2, 15, TimeUnit.SECONDS);
+	}
+
+	private synchronized void syncPanelConfiguration(SpoonWatchPanel activePanel)
+	{
+		String serverUrl = config.serverUrl();
+		String groupCode = config.groupCode();
+		String apiToken = config.apiToken();
+		if (!java.util.Objects.equals(lastServerUrl, serverUrl)
+			|| !java.util.Objects.equals(lastGroupCode, groupCode)
+			|| !java.util.Objects.equals(lastApiToken, apiToken))
+		{
+			batcher.resumeAfterConfigurationChange();
+			lastServerUrl = serverUrl;
+			lastGroupCode = groupCode;
+			lastApiToken = apiToken;
+		}
+		activePanel.syncConfig(serverUrl, groupCode, apiToken);
 	}
 
 	@Override
 	protected void shutDown()
 	{
+		stopping = true;
 		if (navButton != null)
 		{
 			clientToolbar.removeNavigation(navButton);
 			navButton = null;
 		}
+		if (pollTask != null) { pollTask.cancel(true); pollTask = null; }
 		if (scheduler != null)
 		{
-			if (pollTask != null) { pollTask.cancel(false); pollTask = null; }
-			scheduler.shutdown();
+			scheduler.shutdownNow();
+			scheduler = null;
+		}
+		SpoonWatchPanel stoppedPanel = panel;
+		panel = null;
+		if (stoppedPanel != null)
+		{
+			stoppedPanel.setBackgroundRunner(null);
+			stoppedPanel.setOnManualRefresh(null);
 		}
 		log.info("SpoonWatch stopped with {} queued events; shutdown delivery is not guaranteed.", batcher.getQueuedCount());
-		if (panel != null) { panel.setBackgroundRunner(null); panel.setOnManualRefresh(null); panel = null; }
 		log.info("SpoonWatch stopped!");
 	}
 
