@@ -24,6 +24,7 @@ import net.runelite.api.Client;
 import net.runelite.api.Player;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.client.config.ConfigManager;
+import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.ItemStack;
@@ -102,11 +103,14 @@ public class SpoonWatchPlugin extends Plugin
 				activeScheduler.execute(() -> {
 					if (stopping) { return; }
 					syncPanelConfiguration(activePanel);
-					if (config.syncEnabled() && activePanel.hasValidServerConfig())
+					if (!config.syncEnabled())
+					{
+						batcher.clearQueue();
+					}
+					else if (activePanel.hasValidServerConfig())
 					{
 						activePanel.pollEvents(config.groupCode(), config.apiToken());
 					}
-					else { batcher.clearQueue(); }
 				});
 			}
 			catch (RejectedExecutionException ignored) { }
@@ -136,7 +140,7 @@ public class SpoonWatchPlugin extends Plugin
 					activePanel.setStatus("Check SpoonWatch configuration");
 				}
 			}
-			else { batcher.clearQueue(); }
+			else if (!config.syncEnabled()) { batcher.clearQueue(); }
 		}, 2, 15, TimeUnit.SECONDS);
 	}
 
@@ -181,6 +185,28 @@ public class SpoonWatchPlugin extends Plugin
 		}
 		log.info("SpoonWatch stopped with {} queued events; shutdown delivery is not guaranteed.", batcher.getQueuedCount());
 		log.info("SpoonWatch stopped!");
+	}
+
+	@Subscribe
+	public void onConfigChanged(ConfigChanged event)
+	{
+		if (!"spoonwatch".equals(event.getGroup()))
+		{
+			return;
+		}
+		if ("syncEnabled".equals(event.getKey()) && !config.syncEnabled())
+		{
+			batcher.clearQueue();
+		}
+		if ("serverUrl".equals(event.getKey()) || "groupCode".equals(event.getKey()) || "apiToken".equals(event.getKey()))
+		{
+			batcher.resumeAfterConfigurationChange();
+			SpoonWatchPanel activePanel = panel;
+			if (activePanel != null && !stopping)
+			{
+				syncPanelConfiguration(activePanel);
+			}
+		}
 	}
 
 	@Subscribe
