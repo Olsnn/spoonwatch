@@ -71,7 +71,12 @@ private final JLabel statusLabel = new JLabel("Idle");
 private final JPanel filterPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
 private final JPanel listPanel = new JPanel();
 private final JButton feedTabBtn = new JButton("Feed");
-private final JButton boardTabBtn = new JButton("Board");
+private final JButton boardTabBtn = new JButton("Leaderboard");
+private final JButton weekBtn = new JButton("7d");
+private final JButton monthBtn = new JButton("30d");
+private final JButton allTimeBtn = new JButton("All-time");
+private final JPanel boardRangePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+private String boardRange = "7d";
 private String serverUrl = "http://127.0.0.1:8000";
 private String apiToken = "";
 private Runnable onManualRefresh;
@@ -163,6 +168,18 @@ styleTabs();
 tabs.add(feedTabBtn);
 tabs.add(boardTabBtn);
 header.add(tabs);
+boardRangePanel.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+for (JButton rangeButton : new JButton[]{weekBtn, monthBtn, allTimeBtn})
+{
+rangeButton.setFont(boldFont(10));
+rangeButton.setMargin(new java.awt.Insets(2, 6, 2, 6));
+boardRangePanel.add(rangeButton);
+}
+weekBtn.addActionListener(e -> setBoardRange("7d"));
+monthBtn.addActionListener(e -> setBoardRange("30d"));
+allTimeBtn.addActionListener(e -> setBoardRange("all"));
+header.add(boardRangePanel);
+styleBoardRanges();
 filterPanel.setBackground(ColorScheme.DARKER_GRAY_COLOR);
 header.add(filterPanel);
 statusLabel.setFont(regularFont(11));
@@ -239,10 +256,24 @@ private void switchTab(boolean board)
 {
 showingBoard = board;
 styleTabs();
+boardRangePanel.setVisible(board);
+filterPanel.setVisible(!board);
 if (!lastCode.isEmpty())
 {
 renderActiveView(lastEvents, lastCode, lastEvents.size());
 }
+}
+private void setBoardRange(String range)
+{
+boardRange = range;
+styleBoardRanges();
+if (showingBoard && !lastCode.isEmpty()) renderActiveView(lastEvents, lastCode, lastEvents.size());
+}
+private void styleBoardRanges()
+{
+weekBtn.setForeground("7d".equals(boardRange) ? Color.YELLOW : ColorScheme.LIGHT_GRAY_COLOR);
+monthBtn.setForeground("30d".equals(boardRange) ? Color.YELLOW : ColorScheme.LIGHT_GRAY_COLOR);
+allTimeBtn.setForeground("all".equals(boardRange) ? Color.YELLOW : ColorScheme.LIGHT_GRAY_COLOR);
 }
 private void styleTabs()
 {
@@ -329,7 +360,7 @@ renderGroups(grouped, code, visible.size(), rawCount);
 }
 private void renderBoard(JsonArray events, String code, int rawCount)
 {
-String url = serverUrl + "/leaderboard?range=7d";
+String url = serverUrl + "/leaderboard?range=" + boardRange;
 Request req = new Request.Builder().url(url).header("Authorization", "Bearer " + apiToken).build();
 try (Response res = httpClient.newCall(req).execute())
 {
