@@ -73,7 +73,8 @@ public class EventBatcher
             {
                 log.info("[SpoonWatch] Discarded {} unsent events after sync was disabled or configuration changed", batch.size());
                 return;
-                // The failed older batch takes priority. If new arrivals filled the queue,
+            }
+            // The failed older batch takes priority. If new arrivals filled the queue,
             // evict newest queued events and account for every eviction explicitly.
             for (int i = batch.size() - 1; i >= 0; i--)
             {
