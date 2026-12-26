@@ -90,6 +90,7 @@ public class SpoonWatchPanel extends PluginPanel
 	private volatile String apiToken = "";
 	private volatile String groupInputSnapshot = "";
 	private volatile boolean serverConfigValid = true;
+	private volatile boolean disposed;
 	private Runnable onManualRefresh;
 	private Consumer<Runnable> backgroundRunner;
 	private volatile boolean showingBoard = false;
@@ -128,9 +129,16 @@ public class SpoonWatchPanel extends PluginPanel
 	{
 		this.backgroundRunner = backgroundRunner;
 	}
+	public void dispose()
+	{
+		disposed = true;
+		backgroundRunner = task -> { };
+		onManualRefresh = null;
+	}
+
 	private void runBackground(Runnable task)
 	{
-		if (task == null)
+		if (disposed || task == null)
 		{
 			return;
 		}
@@ -380,6 +388,7 @@ public class SpoonWatchPanel extends PluginPanel
 		serverConfigValid = true;
 		this.apiToken = apiToken == null ? "" : apiToken.trim();
 		SwingUtilities.invokeLater(() -> {
+			if (disposed) { return; }
 			if (groupInputSnapshot.isBlank() && groupCode != null)
 			{
 				groupInput.setText(groupCode);
@@ -426,7 +435,7 @@ public class SpoonWatchPanel extends PluginPanel
 				: new JsonArray();
 			lastEvents = events;
 			lastCode = code;
-			SwingUtilities.invokeLater(() -> rebuildFilterButtons(events));
+			SwingUtilities.invokeLater(() -> { if (!disposed) { rebuildFilterButtons(events); } });
 			renderActiveView(events, code, events.size());
 		}
 		catch (Exception ex)
@@ -452,6 +461,7 @@ public class SpoonWatchPanel extends PluginPanel
 
 	private void renderBoard(JsonArray events, String code, int rawCount)
 	{
+		if (disposed) { return; }
 		if (!serverConfigValid) { setStatus("Invalid server URL"); return; }
 		String encodedCode = URLEncoder.encode(code, StandardCharsets.UTF_8);
 		String url = ServerUrls.leaderboard(serverUrl) + "?groupCode=" + encodedCode + "&range=" + boardRange;
@@ -467,6 +477,7 @@ public class SpoonWatchPanel extends PluginPanel
 			JsonObject categories = root != null && root.has("categories") && root.get("categories").isJsonObject()
 				? root.getAsJsonObject("categories") : new JsonObject();
 			SwingUtilities.invokeLater(() -> {
+				if (disposed) { return; }
 				listPanel.removeAll();
 				JsonObject spoon = root != null && root.has("latestSpoon") && root.get("latestSpoon").isJsonObject()
 					? root.getAsJsonObject("latestSpoon") : null;
@@ -664,6 +675,7 @@ public class SpoonWatchPanel extends PluginPanel
 	private void renderGroups(List<LootGroup> groups, String code, int shownCount, int rawCount)
 	{
 		SwingUtilities.invokeLater(() -> {
+			if (disposed) { return; }
 			listPanel.removeAll();
 			if (groups.isEmpty())
 			{
@@ -832,6 +844,7 @@ public class SpoonWatchPanel extends PluginPanel
 		{
 			img.addTo(slot);
 			img.onLoaded(() -> SwingUtilities.invokeLater(() -> {
+				if (disposed) { return; }
 				slot.setIcon(new ImageIcon(img));
 				slot.revalidate();
 				slot.repaint();
@@ -893,7 +906,8 @@ public class SpoonWatchPanel extends PluginPanel
 
 	public void setStatus(String text)
 	{
-		SwingUtilities.invokeLater(() -> statusLabel.setText(text));
+		if (disposed) { return; }
+		SwingUtilities.invokeLater(() -> { if (!disposed) { statusLabel.setText(text); } });
 	}
 
 	private static long extractTotalValue(JsonObject ev)
