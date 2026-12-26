@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, fix/hub-polish]
   pull_request:
 
 jobs:
