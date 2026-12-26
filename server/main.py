@@ -663,3 +663,17 @@ $("refresh").addEventListener("click",load);$("feedTab").addEventListener("click
 $("player").addEventListener("change",renderFeed);$("feedRange").addEventListener("change",renderFeed);document.querySelectorAll("[data-type]").forEach(b=>b.addEventListener("click",()=>{typeFilter=b.dataset.type;document.querySelectorAll("[data-type]").forEach(x=>x.classList.toggle("active",x===b));renderFeed()}));document.querySelectorAll("[data-range]").forEach(b=>b.addEventListener("click",()=>{boardRange=b.dataset.range;document.querySelectorAll("[data-range]").forEach(x=>x.classList.toggle("active",x===b));loadBoard()}));
 ["group","token"].forEach(id=>$(id).addEventListener("keydown",e=>{if(e.key==="Enter")load()}));
 </script></body></html>"""
+
+@app.get("/health")
+def health():
+    """Secret-free operational health summary."""
+    try:
+        with sqlite3.connect(DB_PATH, timeout=3) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            pending = conn.execute("SELECT COUNT(*) FROM discord_outbox WHERE status = 'pending'").fetchone()[0]
+            failed = conn.execute("SELECT COUNT(*) FROM discord_outbox WHERE status = 'failed'").fetchone()[0]
+        return {"status": "ok", "database": "ok", "schemaVersion": version,
+                "outbox": {"pending": pending, "failed": failed}}
+    except sqlite3.Error:
+        logger.exception("Health check database failure")
+        raise HTTPException(status_code=503, detail="Database unavailable")
