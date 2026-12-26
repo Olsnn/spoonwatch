@@ -14,6 +14,7 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridLayout;
+import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -189,7 +190,7 @@ public class SpoonWatchPanel extends PluginPanel
 		for (JButton rangeButton : new JButton[]{weekBtn, monthBtn, allTimeBtn})
 		{
 			rangeButton.setFont(boldFont(10));
-			rangeButton.setMargin(new java.awt.Insets(2, 6, 2, 6));
+			rangeButton.setMargin(new Insets(2, 6, 2, 6));
 			boardRangePanel.add(rangeButton);
 		}
 		weekBtn.addActionListener(e -> setBoardRange("7d"));
@@ -244,13 +245,15 @@ public class SpoonWatchPanel extends PluginPanel
 		btn.setForeground(active ? Color.BLACK : memberColor);
 		btn.setBackground(active ? memberColor : ColorScheme.DARK_GRAY_COLOR);
 		btn.setOpaque(true);
-		btn.setMargin(new java.awt.Insets(2, 6, 2, 6));
+		btn.setMargin(new Insets(2, 6, 2, 6));
 		btn.addActionListener(e -> {
 			selectedRsn = rsnKey;
 			rebuildFilterButtons(lastEvents);
 			if (!lastCode.isEmpty())
 			{
-				renderActiveView(lastEvents, lastCode, lastEvents.size());
+				final JsonArray eventsSnapshot = lastEvents;
+				final String codeSnapshot = lastCode;
+				new Thread(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()), "spoonwatch-filter-fetch").start();
 			}
 		});
 		return btn;
@@ -278,31 +281,31 @@ public class SpoonWatchPanel extends PluginPanel
 		return filtered;
 	}
 
-private void switchTab(boolean board)
-{
-showingBoard = board;
-styleTabs();
-boardRangePanel.setVisible(board);
-filterPanel.setVisible(!board);
-if (!lastCode.isEmpty())
-{
-final JsonArray eventsSnapshot = lastEvents;
-final String codeSnapshot = lastCode;
-new Thread(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()), "spoonwatch-tab-fetch").start();
-}
-}
+	private void switchTab(boolean board)
+	{
+		showingBoard = board;
+		styleTabs();
+		boardRangePanel.setVisible(board);
+		filterPanel.setVisible(!board);
+		if (!lastCode.isEmpty())
+		{
+			final JsonArray eventsSnapshot = lastEvents;
+			final String codeSnapshot = lastCode;
+			new Thread(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()), "spoonwatch-tab-fetch").start();
+		}
+	}
 
-private void setBoardRange(String range)
-{
-boardRange = range;
-styleBoardRanges();
-if (showingBoard && !lastCode.isEmpty())
-{
-final JsonArray eventsSnapshot = lastEvents;
-final String codeSnapshot = lastCode;
-new Thread(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()), "spoonwatch-range-fetch").start();
-}
-}
+	private void setBoardRange(String range)
+	{
+		boardRange = range;
+		styleBoardRanges();
+		if (showingBoard && !lastCode.isEmpty())
+		{
+			final JsonArray eventsSnapshot = lastEvents;
+			final String codeSnapshot = lastCode;
+			new Thread(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()), "spoonwatch-range-fetch").start();
+		}
+	}
 
 	private void styleBoardRanges()
 	{
@@ -401,7 +404,8 @@ new Thread(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.s
 
 	private void renderBoard(JsonArray events, String code, int rawCount)
 	{
-		
+		String encodedCode = URLEncoder.encode(code, StandardCharsets.UTF_8);
+		String url = serverUrl + "/leaderboard?groupCode=" + encodedCode + "&range=" + boardRange;
 		Request req = new Request.Builder().url(url).header("Authorization", "Bearer " + apiToken).build();
 		try (Response res = httpClient.newCall(req).execute())
 		{
@@ -438,14 +442,20 @@ new Thread(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.s
 					int rank = 1;
 					for (JsonElement element : ranks)
 					{
-						if (!element.isJsonObject()) continue;
+						if (!element.isJsonObject())
+						{
+							continue;
+						}
 						JsonObject player = element.getAsJsonObject();
 						String name = optString(player, "player", "Unknown");
 						long score = optLong(player, section[2], 0);
 						String suffix = "estimatedGp".equals(section[2]) || "bestDropValue".equals(section[2])
 							? formatCompactGp(score) + " gp"
 							: score + ("eventCount".equals(section[2]) ? " events" : " deaths");
-						if ("spoon".equals(section[1])) suffix += " · " + optLong(player, "clogPetCount", 0) + " CLOG/PET";
+						if ("spoon".equals(section[1]))
+						{
+							suffix += " · " + optLong(player, "clogPetCount", 0) + " CLOG/PET";
+						}
 						if ("mostDeaths".equals(section[1]) && player.has("mostRecentDeath") && player.get("mostRecentDeath").isJsonObject())
 						{
 							JsonObject death = player.getAsJsonObject("mostRecentDeath");
