@@ -155,7 +155,7 @@ public class SpoonWatchPanel extends PluginPanel
 				// Executor is shutting down; fall back to EDT if needed.
 			}
 		}
-		SwingUtilities.invokeLater(task);
+		if (!disposed) { SwingUtilities.invokeLater(() -> { if (!disposed) { task.run(); } }); }
 	}
 
 	private static Font boldFont(int size)
