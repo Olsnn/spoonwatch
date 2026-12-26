@@ -232,7 +232,7 @@ public class EventBatcher
         catch (RuntimeException e)
         {
             log.error("[SpoonWatch] Could not create or queue event batch; retaining {} events", batch.size(), e);
-            requeue(batch);
+            requeue(batch, generation);
             inFlight.set(false);
         }
     }
