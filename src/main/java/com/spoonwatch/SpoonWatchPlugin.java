@@ -180,8 +180,7 @@ public class SpoonWatchPlugin extends Plugin
 		panel = null;
 		if (stoppedPanel != null)
 		{
-			stoppedPanel.setBackgroundRunner(null);
-			stoppedPanel.setOnManualRefresh(null);
+			stoppedPanel.dispose();
 		}
 		log.info("SpoonWatch stopped with {} queued events; shutdown delivery is not guaranteed.", batcher.getQueuedCount());
 		log.info("SpoonWatch stopped!");
