@@ -59,7 +59,7 @@ public class EventBatcher
                 return;
             }
             queue.addLast(new LinkedHashMap<>(event));
-            log.debug("[SpoonWatch] Queued event {}; queue depth: {},
+            log.debug("[SpoonWatch] Queued event {}; queue depth: {}",
                 event.get("eventId"), queue.size());
         }
     }
