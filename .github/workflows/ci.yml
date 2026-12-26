@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew testClasses compileJava test
+      - name: Verify icon resources
+        run: |
+          file icon.png src/main/resources/com/spoonwatch/icon.png
+          test "$(file -b icon.png | grep -c 'PNG image data')" -eq 1
+          test -f src/main/resources/com/spoonwatch/icon.png
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r server/requirements.txt pytest==8.3.4 httpx==0.28.1
+      - run: python -m pytest -q
