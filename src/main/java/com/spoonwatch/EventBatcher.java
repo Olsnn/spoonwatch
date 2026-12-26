@@ -1,11 +1,15 @@
 package com.spoonwatch;
+
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
@@ -16,45 +20,192 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
-@Slf4j @Singleton public class EventBatcher {
-  private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
-  private static final int MAX_QUEUE_SIZE = 500;
-  private final OkHttpClient okHttpClient;
-  private final Gson gson;
-  @SuppressWarnings("rawtypes") private final ConcurrentLinkedQueue queue = new ConcurrentLinkedQueue();
-  @Inject public EventBatcher(OkHttpClient okHttpClient, Gson gson) { this.okHttpClient = okHttpClient; this.gson = gson; }
-  @SuppressWarnings("unchecked") public void enqueue(Map event) {
-    if (queue.size() >= MAX_QUEUE_SIZE) { queue.poll(); }
-    queue.add(event);
-    log.info("[SpoonWatch] Queued event: {}", gson.toJson(event));
-  }
-  @SuppressWarnings("unchecked") private void requeue(List batch) {
-    for (Object item : batch) {
-      if (queue.size() >= MAX_QUEUE_SIZE) { break; }
-      queue.add(item);
+
+@Slf4j
+@Singleton
+public class EventBatcher
+{
+    private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
+    private static final int MAX_QUEUE_SIZE = 2_000;
+    private static final int MAX_BATCH_SIZE = 100;
+
+    private final OkHttpClient okHttpClient;
+    private final Gson gson;
+    private final ArrayDeque<Map<String, Object>> queue = new ArrayDeque<>();
+    private final AtomicBoolean inFlight = new AtomicBoolean(false);
+    private final AtomicLong droppedCount = new AtomicLong();
+    private final AtomicLong requeuedCount = new AtomicLong();
+    private final AtomicLong sentCount = new AtomicLong();
+
+    @Inject
+    public EventBatcher(OkHttpClient okHttpClient, Gson gson)
+    {
+        this.okHttpClient = okHttpClient;
+        this.gson = gson;
     }
-  }
-  @SuppressWarnings("unchecked") public void flush(String serverUrl, String groupCode) {
-    if (queue.isEmpty() || groupCode == null || groupCode.trim().isEmpty()) return;
-    if (serverUrl == null || serverUrl.trim().isEmpty()) return;
-    List batch = new ArrayList();
-    Object item; while ((item = queue.poll()) != null) batch.add(item);
-    Map wrapper = new LinkedHashMap(); wrapper.put("groupCode", groupCode.trim()); wrapper.put("events", batch);
-    String payload = gson.toJson(wrapper);
-    Request request = new Request.Builder().url(serverUrl.trim()).post(RequestBody.create(JSON, payload)).build();
-    okHttpClient.newCall(request).enqueue(new Callback() {
-      public void onFailure(Call call, IOException e) {
-        log.debug("[SpoonWatch] Failed to sync {} events ({}), re-queueing", batch.size(), e.getMessage());
-        requeue(batch);
-      }
-      public void onResponse(Call call, Response response) {
-        try (response) {
-          if (!response.isSuccessful()) {
-            log.debug("[SpoonWatch] Server returned HTTP {}, re-queueing {} events", response.code(), batch.size());
-            requeue(batch);
-          }
+
+    public void enqueue(Map<String, Object> event)
+    {
+        synchronized (queue)
+        {
+            if (queue.size() >= MAX_QUEUE_SIZE)
+            {
+                long dropped = droppedCount.incrementAndGet();
+                log.error("[SpoonWatch] Event queue is full ({}); dropped newest event {}. Total dropped: {}",
+                    MAX_QUEUE_SIZE, event.get("eventId"), dropped);
+                return;
+            }
+            queue.addLast(new LinkedHashMap<>(event));
+            log.info("[SpoonWatch] Queued event {}; queue depth: {}",
+                event.get("eventId"), queue.size());
         }
-      }
-    });
-  }
+    }
+
+    private void requeue(List<Map<String, Object>> batch)
+    {
+        synchronized (queue)
+        {
+            // The failed older batch takes priority. If new arrivals filled the queue,
+            // evict newest queued events and account for every eviction explicitly.
+            for (int i = batch.size() - 1; i >= 0; i--)
+            {
+                if (queue.size() >= MAX_QUEUE_SIZE)
+                {
+                    Map<String, Object> evicted = queue.pollLast();
+                    if (evicted != null)
+                    {
+                        long dropped = droppedCount.incrementAndGet();
+                        log.error("[SpoonWatch] Queue overflow while restoring failed batch; evicted newest event {}. Total dropped: {}",
+                            evicted.get("eventId"), dropped);
+                    }
+                }
+                queue.addFirst(batch.get(i));
+                requeuedCount.incrementAndGet();
+            }
+            log.warn("[SpoonWatch] Requeued {} failed events; queued={}, requeued total={}, dropped total={}",
+                batch.size(), queue.size(), requeuedCount.get(), droppedCount.get());
+        }
+    }
+
+    public int getQueuedCount()
+    {
+        synchronized (queue)
+        {
+            return queue.size();
+        }
+    }
+
+    public long getDroppedCount()
+    {
+        return droppedCount.get();
+    }
+
+    public long getRequeuedCount()
+    {
+        return requeuedCount.get();
+    }
+
+    public long getSentCount()
+    {
+        return sentCount.get();
+    }
+
+    public void flush(String serverUrl, String groupCode, String apiToken)
+    {
+        if (groupCode == null || groupCode.trim().isEmpty()
+            || serverUrl == null || serverUrl.trim().isEmpty()
+            || apiToken == null || apiToken.trim().isEmpty()
+            || !inFlight.compareAndSet(false, true))
+        {
+            return;
+        }
+
+        List<Map<String, Object>> batch = new ArrayList<>();
+        synchronized (queue)
+        {
+            while (batch.size() < MAX_BATCH_SIZE && !queue.isEmpty())
+            {
+                batch.add(queue.removeFirst());
+            }
+        }
+        if (batch.isEmpty())
+        {
+            inFlight.set(false);
+            return;
+        }
+
+        Map<String, Object> wrapper = new LinkedHashMap<>();
+        wrapper.put("groupCode", groupCode.trim());
+        wrapper.put("events", batch);
+        String payload = gson.toJson(wrapper);
+        try
+        {
+            Request request = new Request.Builder()
+                .url(serverUrl.trim())
+                .header("Authorization", "Bearer " + apiToken.trim())
+                .post(RequestBody.create(JSON, payload))
+                .build();
+
+            okHttpClient.newCall(request).enqueue(new Callback()
+        {
+            @Override
+            public void onFailure(Call call, IOException e)
+            {
+                try
+                {
+                    log.warn("[SpoonWatch] Failed to sync {} events; retaining them for retry", batch.size(), e);
+                    requeue(batch);
+                }
+                finally
+                {
+                    inFlight.set(false);
+                }
+            }
+
+            @Override
+            public void onResponse(Call call, Response response)
+            {
+                try (response)
+                {
+                    if (!response.isSuccessful())
+                    {
+                        log.warn("[SpoonWatch] Server returned HTTP {}; retaining {} events for retry",
+                            response.code(), batch.size());
+                        requeue(batch);
+                        return;
+                    }
+                    sentCount.addAndGet(batch.size());
+                    if (response.body() != null)
+                    {
+                        try
+                        {
+                            JsonObject result = gson.fromJson(response.body().string(), JsonObject.class);
+                            if (result != null)
+                            {
+                                log.info("[SpoonWatch] Sync complete: accepted={}, deduplicated={}, queued={}, dropped={}",
+                                    result.has("accepted") ? result.get("accepted").getAsInt() : batch.size(),
+                                    result.has("deduplicated") ? result.get("deduplicated").getAsInt() : 0,
+                                    getQueuedCount(), getDroppedCount());
+                            }
+                        }
+                        catch (Exception parseError)
+                        {
+                            log.debug("[SpoonWatch] Could not parse sync response summary", parseError);
+                        }
+                    }
+                }
+                finally
+                {
+                    inFlight.set(false);
+                }
+            }
+            });
+        }
+        catch (RuntimeException e)
+        {
+            log.error("[SpoonWatch] Could not create or queue event batch; retaining {} events", batch.size(), e);
+            requeue(batch);
+            inFlight.set(false);
+        }
+    }
 }

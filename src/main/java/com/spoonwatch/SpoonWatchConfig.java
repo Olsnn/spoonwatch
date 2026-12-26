@@ -8,7 +8,7 @@ public interface SpoonWatchConfig extends Config
     @ConfigItem(
         keyName = "serverNotice",
         name = "Data Notice",
-        description = "SpoonWatch sends in-game RSN, loot item IDs/quantities, deaths, and collection log events to a third-party server scoped by your Group Code.",
+        description = "SpoonWatch sends in-game RSN, loot item IDs/quantities, deaths, and collection log events to your configured server using your group-scoped API token.",
         position = 0
     )
     default String serverNotice()
@@ -28,7 +28,7 @@ public interface SpoonWatchConfig extends Config
     @ConfigItem(
         keyName = "groupCode",
         name = "Group Code",
-        description = "Shared secret code for your Ironman group.",
+        description = "Group identifier assigned by your SpoonWatch server. This is not an authentication credential; use the API Token below.",
         secret = true,
         position = 2
     )
@@ -37,10 +37,21 @@ public interface SpoonWatchConfig extends Config
         return "";
     }
     @ConfigItem(
+        keyName = "apiToken",
+        name = "API Token",
+        description = "Bearer token issued for your SpoonWatch group. Keep this private; it is sent only to your configured server.",
+        secret = true,
+        position = 3
+    )
+    default String apiToken()
+    {
+        return "";
+    }
+    @ConfigItem(
         keyName = "syncEnabled",
         name = "Enable Sync",
         description = "Toggle sending events to your group feed.",
-        position = 3
+        position = 4
     )
     default boolean syncEnabled()
     {
@@ -50,7 +61,7 @@ public interface SpoonWatchConfig extends Config
         keyName = "minValue",
         name = "Minimum GP Value",
         description = "Only sync loot drops worth at least this much GP (0 = sync everything).",
-        position = 4
+        position = 5
     )
     default int minValue()
     {

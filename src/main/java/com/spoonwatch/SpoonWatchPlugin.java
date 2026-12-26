@@ -8,6 +8,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -73,12 +74,12 @@ public class SpoonWatchPlugin extends Plugin
 		log.info("SpoonWatch started!");
 
 		panel = new SpoonWatchPanel(okHttpClient, itemManager);
-		panel.syncConfig(config.serverUrl(), config.groupCode());
+		panel.syncConfig(config.serverUrl(), config.groupCode(), config.apiToken());
 
 		scheduler = Executors.newSingleThreadScheduledExecutor();
 		panel.setOnManualRefresh(() -> scheduler.execute(() -> {
-			panel.syncConfig(config.serverUrl(), config.groupCode());
-			panel.pollEvents(config.groupCode());
+			panel.syncConfig(config.serverUrl(), config.groupCode(), config.apiToken());
+			panel.pollEvents(config.groupCode(), config.apiToken());
 		}));
 
 		navButton = NavigationButton.builder()
@@ -91,9 +92,9 @@ public class SpoonWatchPlugin extends Plugin
 
 		scheduler.scheduleAtFixedRate(
 			() -> {
-				batcher.flush(config.serverUrl(), config.groupCode());
-				panel.syncConfig(config.serverUrl(), config.groupCode());
-				panel.pollEvents(config.groupCode());
+				batcher.flush(config.serverUrl(), config.groupCode(), config.apiToken());
+				panel.syncConfig(config.serverUrl(), config.groupCode(), config.apiToken());
+				panel.pollEvents(config.groupCode(), config.apiToken());
 			},
 			2, 15, TimeUnit.SECONDS
 		);
@@ -111,7 +112,7 @@ public class SpoonWatchPlugin extends Plugin
 		{
 			scheduler.shutdownNow();
 		}
-		batcher.flush(config.serverUrl(), config.groupCode());
+		batcher.flush(config.serverUrl(), config.groupCode(), config.apiToken());
 		log.info("SpoonWatch stopped!");
 	}
 
@@ -195,6 +196,7 @@ public class SpoonWatchPlugin extends Plugin
 		map.put("type", type);
 		map.put("source", source != null ? source : "Unknown");
 		map.put("createdAt", Instant.now().toString());
+		map.put("eventId", UUID.randomUUID().toString());
 		return map;
 	}
 
