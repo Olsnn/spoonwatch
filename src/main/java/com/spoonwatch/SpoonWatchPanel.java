@@ -7,7 +7,6 @@ import com.google.gson.JsonObject;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
-import java.awt.Desktop;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
@@ -16,7 +15,6 @@ import java.awt.Graphics2D;
 import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.RenderingHints;
-import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.text.NumberFormat;
@@ -44,6 +42,7 @@ import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.PluginPanel;
 import net.runelite.client.util.AsyncBufferedImage;
+import net.runelite.client.util.LinkBrowser;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -51,7 +50,7 @@ import okhttp3.Response;
 @Slf4j
 public class SpoonWatchPanel extends PluginPanel
 {
-	private static final Gson GSON = new Gson();
+	private final Gson gson;
 	private static final NumberFormat GP_FORMAT = NumberFormat.getIntegerInstance(Locale.US);
 	private static final int GRID_COLS = 5;
 	private static final long HIGH_VALUE_GP = 500_000L;
@@ -91,11 +90,12 @@ public class SpoonWatchPanel extends PluginPanel
 	private JsonArray lastEvents = new JsonArray();
 	private String lastCode = "";
 
-	public SpoonWatchPanel(OkHttpClient httpClient, ItemManager itemManager)
+	public SpoonWatchPanel(OkHttpClient httpClient, ItemManager itemManager, Gson gson)
 	{
 		super(false);
 		this.httpClient = httpClient;
 		this.itemManager = itemManager;
+		this.gson = gson;
 		setLayout(new BorderLayout(0, 8));
 		setBackground(ColorScheme.DARK_GRAY_COLOR);
 		setBorder(new EmptyBorder(8, 6, 8, 6));
@@ -370,7 +370,7 @@ public class SpoonWatchPanel extends PluginPanel
 				return;
 			}
 			String body = res.body().string();
-			JsonObject root = GSON.fromJson(body, JsonObject.class);
+			JsonObject root = gson.fromJson(body, JsonObject.class);
 			JsonArray events = root != null && root.has("events") && root.get("events").isJsonArray()
 				? root.getAsJsonArray("events")
 				: new JsonArray();
@@ -412,7 +412,7 @@ public class SpoonWatchPanel extends PluginPanel
 				setStatus(res.code() == 401 ? "Unauthorized: check API token" : res.code() == 403 ? "Forbidden: token/group mismatch" : "Leaderboard HTTP " + res.code());
 				return;
 			}
-			JsonObject root = GSON.fromJson(res.body().string(), JsonObject.class);
+			JsonObject root = gson.fromJson(res.body().string(), JsonObject.class);
 			JsonObject categories = root != null && root.has("categories") && root.get("categories").isJsonObject()
 				? root.getAsJsonObject("categories") : new JsonObject();
 			SwingUtilities.invokeLater(() -> {
@@ -561,7 +561,7 @@ public class SpoonWatchPanel extends PluginPanel
 		{
 			try
 			{
-				JsonElement parsed = GSON.fromJson(ev.get("items_json").getAsString(), JsonElement.class);
+				JsonElement parsed = gson.fromJson(ev.get("items_json").getAsString(), JsonElement.class);
 				if (parsed != null && parsed.isJsonArray())
 				{
 					itemsArr = parsed.getAsJsonArray();
@@ -575,7 +575,7 @@ public class SpoonWatchPanel extends PluginPanel
 		{
 			try
 			{
-				JsonElement parsed = GSON.fromJson(ev.get("items").getAsString(), JsonElement.class);
+				JsonElement parsed = gson.fromJson(ev.get("items").getAsString(), JsonElement.class);
 				if (parsed != null && parsed.isJsonArray())
 				{
 					itemsArr = parsed.getAsJsonArray();
@@ -831,10 +831,8 @@ public class SpoonWatchPanel extends PluginPanel
 	{
 		try
 		{
-			if (Desktop.isDesktopSupported())
-			{
-				Desktop.getDesktop().browse(URI.create(serverUrl + "/feed"));
-			}
+			LinkBrowser.browse(serverUrl + "/feed");
+			
 		}
 		catch (Exception ex)
 		{

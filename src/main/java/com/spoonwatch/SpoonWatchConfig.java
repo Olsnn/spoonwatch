@@ -29,7 +29,6 @@ public interface SpoonWatchConfig extends Config
         keyName = "groupCode",
         name = "Group Code",
         description = "Group identifier assigned by your SpoonWatch server. This is not an authentication credential; use the API Token below.",
-        secret = true,
         position = 2
     )
     default String groupCode()
