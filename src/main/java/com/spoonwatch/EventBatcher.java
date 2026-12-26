@@ -39,6 +39,7 @@ public class EventBatcher
     private final AtomicBoolean authPaused = new AtomicBoolean(false);
     private final AtomicBoolean badEndpoint = new AtomicBoolean(false);
     private final AtomicLong permanentRejectedCount = new AtomicLong();
+    private final AtomicLong queueGeneration = new AtomicLong();
 
     @Inject
     public EventBatcher(OkHttpClient okHttpClient, Gson gson)
@@ -64,9 +65,15 @@ public class EventBatcher
         }
     }
 
-    private void requeue(List<Map<String, Object>> batch)
+    private void requeue(List<Map<String, Object>> batch, long generation)
     {
         synchronized (queue)
+        {
+            if (queueGeneration.get() != generation)
+            {
+                log.info("[SpoonWatch] Discarded {} unsent events after sync was disabled or configuration changed", batch.size());
+                return;
+            }
         {
             // The failed older batch takes priority. If new arrivals filled the queue,
             // evict newest queued events and account for every eviction explicitly.
@@ -114,6 +121,20 @@ public class EventBatcher
     public long getPermanentRejectedCount() { return permanentRejectedCount.get(); }
     public void resumeAfterConfigurationChange() { authPaused.set(false); badEndpoint.set(false); }
 
+    public void clearQueue()
+    {
+        synchronized (queue)
+        {
+            queueGeneration.incrementAndGet();
+            int cleared = queue.size();
+            queue.clear();
+            if (cleared > 0)
+            {
+                log.info("[SpoonWatch] Cleared {} queued events because sync was disabled", cleared);
+            }
+        }
+    }
+
     public void flush(String serverUrl, String groupCode, String apiToken)
     {
         if (groupCode == null || groupCode.trim().isEmpty()
@@ -124,6 +145,7 @@ public class EventBatcher
             return;
         }
 
+        long generation = queueGeneration.get();
         List<Map<String, Object>> batch = new ArrayList<>();
         synchronized (queue)
         {
@@ -158,7 +180,7 @@ public class EventBatcher
                 try
                 {
                     log.warn("[SpoonWatch] Failed to sync {} events; retaining them for retry", batch.size(), e);
-                    requeue(batch);
+                    requeue(batch, generation);
                 }
                 finally
                 {
