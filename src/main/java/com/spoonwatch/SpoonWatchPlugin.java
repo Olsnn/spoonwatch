@@ -102,7 +102,7 @@ public class SpoonWatchPlugin extends Plugin
 				activeScheduler.execute(() -> {
 					if (stopping) { return; }
 					syncPanelConfiguration(activePanel);
-					if (config.syncEnabled())
+					if (config.syncEnabled() && activePanel.hasValidServerConfig())
 					{
 						activePanel.pollEvents(config.groupCode(), config.apiToken());
 					}
@@ -123,7 +123,7 @@ public class SpoonWatchPlugin extends Plugin
 		pollTask = activeScheduler.scheduleAtFixedRate(() -> {
 			if (stopping) { return; }
 			syncPanelConfiguration(activePanel);
-			if (config.syncEnabled())
+			if (config.syncEnabled() && activePanel.hasValidServerConfig())
 			{
 				try
 				{
