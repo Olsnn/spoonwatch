@@ -11,11 +11,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import javax.inject.Inject;
+import javax.swing.SwingUtilities;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
@@ -120,7 +122,7 @@ public class SpoonWatchPlugin extends Plugin
 			scheduler.shutdown();
 		}
 		log.info("SpoonWatch stopped with {} queued events; shutdown delivery is not guaranteed.", batcher.getQueuedCount());
-		if (panel != null) { panel.setOnManualRefresh(null); panel = null; }
+		if (panel != null) { panel.setBackgroundRunner(null); panel.setOnManualRefresh(null); panel = null; }
 		log.info("SpoonWatch stopped!");
 	}
 

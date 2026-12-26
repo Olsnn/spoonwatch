@@ -25,6 +25,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -85,6 +87,7 @@ public class SpoonWatchPanel extends PluginPanel
 	private String serverUrl = "http://127.0.0.1:8000";
 	private String apiToken = "";
 	private Runnable onManualRefresh;
+	private Consumer<Runnable> backgroundRunner;
 	private boolean showingBoard = false;
 	private String selectedRsn = "ALL";
 	private JsonArray lastEvents = new JsonArray();
@@ -108,6 +111,32 @@ public class SpoonWatchPanel extends PluginPanel
 		scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
 		scrollPane.getVerticalScrollBar().setUnitIncrement(16);
 		add(scrollPane, BorderLayout.CENTER);
+	}
+
+	public void setBackgroundRunner(Consumer<Runnable> backgroundRunner)
+	{
+		this.backgroundRunner = backgroundRunner;
+	}
+	private void runBackground(Runnable task)
+	{
+		if (task == null)
+		{
+			return;
+		}
+		Consumer<Runnable> runner = this.backgroundRunner;
+		if (runner != null)
+		{
+			try
+			{
+				runner.accept(task);
+				return;
+			}
+			catch (RejectedExecutionException ignored)
+			{
+				// Executor is shutting down; fall back to EDT if needed.
+			}
+		}
+		SwingUtilities.invokeLater(task);
 	}
 
 	private static Font boldFont(int size)
@@ -253,7 +282,7 @@ public class SpoonWatchPanel extends PluginPanel
 			{
 				final JsonArray eventsSnapshot = lastEvents;
 				final String codeSnapshot = lastCode;
-				new Thread(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()), "spoonwatch-filter-fetch").start();
+				runBackground(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()));
 			}
 		});
 		return btn;
@@ -291,7 +320,7 @@ public class SpoonWatchPanel extends PluginPanel
 		{
 			final JsonArray eventsSnapshot = lastEvents;
 			final String codeSnapshot = lastCode;
-			new Thread(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()), "spoonwatch-tab-fetch").start();
+			runBackground(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()));
 		}
 	}
 
@@ -303,7 +332,7 @@ public class SpoonWatchPanel extends PluginPanel
 		{
 			final JsonArray eventsSnapshot = lastEvents;
 			final String codeSnapshot = lastCode;
-			new Thread(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()), "spoonwatch-range-fetch").start();
+			runBackground(() -> renderActiveView(eventsSnapshot, codeSnapshot, eventsSnapshot.size()));
 		}
 	}
 
