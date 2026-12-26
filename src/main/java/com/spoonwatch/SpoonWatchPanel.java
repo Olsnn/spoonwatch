@@ -414,7 +414,7 @@ public class SpoonWatchPanel extends PluginPanel
 				setStatus(res.code() == 401 ? "Unauthorized: check API token" : res.code() == 403 ? "Forbidden: token/group mismatch" : "Leaderboard HTTP " + res.code());
 				return;
 			}
-			JsonObject root = GSON.fromJson(res.body().string(), JsonObject.class);
+			JsonObject root = gson.fromJson(res.body().string(), JsonObject.class);
 			JsonObject categories = root != null && root.has("categories") && root.get("categories").isJsonObject()
 				? root.getAsJsonObject("categories") : new JsonObject();
 			SwingUtilities.invokeLater(() -> {
@@ -563,7 +563,7 @@ public class SpoonWatchPanel extends PluginPanel
 		{
 			try
 			{
-				JsonElement parsed = GSON.fromJson(ev.get("items_json").getAsString(), JsonElement.class);
+				JsonElement parsed = gson.fromJson(ev.get("items_json").getAsString(), JsonElement.class);
 				if (parsed != null && parsed.isJsonArray())
 				{
 					itemsArr = parsed.getAsJsonArray();
@@ -577,7 +577,7 @@ public class SpoonWatchPanel extends PluginPanel
 		{
 			try
 			{
-				JsonElement parsed = GSON.fromJson(ev.get("items").getAsString(), JsonElement.class);
+				JsonElement parsed = gson.fromJson(ev.get("items").getAsString(), JsonElement.class);
 				if (parsed != null && parsed.isJsonArray())
 				{
 					itemsArr = parsed.getAsJsonArray();
@@ -833,10 +833,8 @@ public class SpoonWatchPanel extends PluginPanel
 	{
 		try
 		{
-			if (Desktop.isDesktopSupported())
-			{
-				LinkBrowser.browse(serverUrl + "/feed");
-			}
+			LinkBrowser.browse(serverUrl + "/feed");
+			
 		}
 		catch (Exception ex)
 		{
