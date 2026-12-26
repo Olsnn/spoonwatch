@@ -39,6 +39,8 @@ import javax.swing.JTextField;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.ColorScheme;
@@ -83,15 +85,16 @@ public class SpoonWatchPanel extends PluginPanel
 	private final JButton allTimeBtn = new JButton("All-time");
 	private final JPanel boardRangePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
 
-	private String boardRange = "7d";
-	private String serverUrl = "http://127.0.0.1:8000";
-	private String apiToken = "";
+	private volatile String boardRange = "7d";
+	private volatile String serverUrl = "http://127.0.0.1:8000";
+	private volatile String apiToken = "";
+	private volatile String groupInputSnapshot = "";
 	private Runnable onManualRefresh;
 	private Consumer<Runnable> backgroundRunner;
-	private boolean showingBoard = false;
-	private String selectedRsn = "ALL";
-	private JsonArray lastEvents = new JsonArray();
-	private String lastCode = "";
+	private volatile boolean showingBoard = false;
+	private volatile String selectedRsn = "ALL";
+	private volatile JsonArray lastEvents = new JsonArray();
+	private volatile String lastCode = "";
 
 	public SpoonWatchPanel(OkHttpClient httpClient, ItemManager itemManager, Gson gson)
 	{
@@ -99,6 +102,13 @@ public class SpoonWatchPanel extends PluginPanel
 		this.httpClient = httpClient;
 		this.itemManager = itemManager;
 		this.gson = gson;
+		groupInput.getDocument().addDocumentListener(new DocumentListener()
+		{
+			private void updateSnapshot() { groupInputSnapshot = groupInput.getText().trim(); }
+			@Override public void insertUpdate(DocumentEvent e) { updateSnapshot(); }
+			@Override public void removeUpdate(DocumentEvent e) { updateSnapshot(); }
+			@Override public void changedUpdate(DocumentEvent e) { updateSnapshot(); }
+		});
 		setLayout(new BorderLayout(0, 8));
 		setBackground(ColorScheme.DARK_GRAY_COLOR);
 		setBorder(new EmptyBorder(8, 6, 8, 6));
@@ -356,13 +366,21 @@ public class SpoonWatchPanel extends PluginPanel
 
 	public void syncConfig(String serverUrl, String groupCode, String apiToken)
 	{
-		if (serverUrl != null && !serverUrl.isBlank())
+		try
 		{
-			this.serverUrl = ServerUrls.normalizeBase(serverUrl);
+			if (serverUrl != null && !serverUrl.isBlank())
+			{
+				this.serverUrl = ServerUrls.normalizeBase(serverUrl);
+			}
+		}
+		catch (IllegalArgumentException ex)
+		{
+			setStatus("Invalid server URL: " + ex.getMessage());
+			return;
 		}
 		this.apiToken = apiToken == null ? "" : apiToken.trim();
 		SwingUtilities.invokeLater(() -> {
-			if (groupInput.getText().isBlank() && groupCode != null)
+			if (groupInputSnapshot.isBlank() && groupCode != null)
 			{
 				groupInput.setText(groupCode);
 			}
@@ -371,7 +389,7 @@ public class SpoonWatchPanel extends PluginPanel
 
 	public void pollEvents(String fallbackGroupCode, String apiToken)
 	{
-		String code = groupInput.getText().trim();
+		String code = groupInputSnapshot;
 		if (code.isEmpty() && fallbackGroupCode != null)
 		{
 			code = fallbackGroupCode.trim();
@@ -869,7 +887,7 @@ public class SpoonWatchPanel extends PluginPanel
 		}
 	}
 
-	private void setStatus(String text)
+	public void setStatus(String text)
 	{
 		SwingUtilities.invokeLater(() -> statusLabel.setText(text));
 	}
