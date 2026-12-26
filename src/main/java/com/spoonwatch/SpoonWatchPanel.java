@@ -369,10 +369,7 @@ public class SpoonWatchPanel extends PluginPanel
 	{
 		try
 		{
-			if (serverUrl != null && !serverUrl.isBlank())
-			{
-				this.serverUrl = ServerUrls.normalizeBase(serverUrl);
-			}
+			this.serverUrl = ServerUrls.normalizeBase(serverUrl);
 		}
 		catch (IllegalArgumentException ex)
 		{
@@ -455,6 +452,7 @@ public class SpoonWatchPanel extends PluginPanel
 
 	private void renderBoard(JsonArray events, String code, int rawCount)
 	{
+		if (!serverConfigValid) { setStatus("Invalid server URL"); return; }
 		String encodedCode = URLEncoder.encode(code, StandardCharsets.UTF_8);
 		String url = ServerUrls.leaderboard(serverUrl) + "?groupCode=" + encodedCode + "&range=" + boardRange;
 		Request req = new Request.Builder().url(url).header("Authorization", "Bearer " + apiToken).build();
