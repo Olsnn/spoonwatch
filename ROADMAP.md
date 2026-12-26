@@ -6,18 +6,19 @@ This roadmap is ordered by risk. Keep changes on a feature branch and merge only
 
 ## P0 — Security, authorization & input/GP boundaries
 
-- [ ] Replace stored-XSS-prone `innerHTML` rendering in `/feed` with DOM construction and `textContent`.
-- [ ] Add group-scoped authentication and authorization to both event ingestion and retrieval. A credential must map to permitted group(s); a group code alone must not be treated as authorization. Keep credentials out of URLs, logs, and error messages; document rotation.
-- [ ] Validate request schemas, event types, RSNs, item IDs, quantities, GP values, batch count, and request size. Reject malformed, negative, or implausible values with consistent 4xx responses.
-- [ ] Validate environment configuration at startup, including `DISCORD_MIN_GP`.
-- [ ] Explicitly distinguish client-estimated item prices from server-verified prices; do not present client values as authoritative.
+- [x] Replace stored-XSS-prone `innerHTML` rendering in `/feed` with DOM construction and `textContent`.
+- [x] Add group-scoped authentication and authorization to both event ingestion and retrieval. A credential must map to permitted group(s); a group code alone must not be treated as authorization. Keep credentials out of URLs, logs, and error messages; document rotation.
+- [x] Validate request schemas, event types, RSNs, item IDs, quantities, GP values, batch count, and request size. Reject malformed, negative, or implausible values with consistent 4xx responses.
+- [x] Validate environment configuration at startup, including `DISCORD_MIN_GP`.
+- [x] Explicitly distinguish client-estimated item prices from server-verified prices; do not present client values as authoritative.
 
 ## P1 — Data integrity & durable delivery
 
-- [ ] Generate one stable event UUID at event creation and enforce uniqueness in storage; retries must reuse it.
-- [ ] Add a transactional outbox: persist events and pending notifications atomically, then deliver asynchronously with bounded exponential backoff and Discord 429 handling.
-- [ ] Make queue overflow explicit and measurable; never silently discard or partially requeue events. Prefer durable local buffering or pause/backpressure.
-- [ ] Add versioned SQLite migrations using `PRAGMA user_version`.
+- [x] Generate one stable event UUID at event creation and enforce uniqueness in storage; retries must reuse it.
+- [x] Add a transactional outbox: persist events and pending notifications atomically, then deliver asynchronously with bounded exponential backoff and Discord 429 handling.
+- [x] Make in-memory queue overflow explicit and measurable; restore failed batches ahead of new events and count/log any overflow drops.
+- [ ] Add durable local client buffering or pause/backpressure so queued events survive client restarts.
+- [x] Add versioned SQLite migrations using `PRAGMA user_version` (schema version 2).
 
 ## P2 — Release artifact, runtime safety & rollout
 

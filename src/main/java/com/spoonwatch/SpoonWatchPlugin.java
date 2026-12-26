@@ -8,6 +8,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -195,6 +196,7 @@ public class SpoonWatchPlugin extends Plugin
 		map.put("type", type);
 		map.put("source", source != null ? source : "Unknown");
 		map.put("createdAt", Instant.now().toString());
+		map.put("eventId", UUID.randomUUID().toString());
 		return map;
 	}
 

@@ -1,12 +1,15 @@
 package com.spoonwatch;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
@@ -23,11 +26,16 @@ import okhttp3.Response;
 public class EventBatcher
 {
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
-    private static final int WARN_QUEUE_SIZE = 500;
+    private static final int MAX_QUEUE_SIZE = 2_000;
+    private static final int MAX_BATCH_SIZE = 100;
 
     private final OkHttpClient okHttpClient;
     private final Gson gson;
-    private final ConcurrentLinkedDeque<Map<String, Object>> queue = new ConcurrentLinkedDeque<>();
+    private final ArrayDeque<Map<String, Object>> queue = new ArrayDeque<>();
+    private final AtomicBoolean inFlight = new AtomicBoolean(false);
+    private final AtomicLong droppedCount = new AtomicLong();
+    private final AtomicLong requeuedCount = new AtomicLong();
+    private final AtomicLong sentCount = new AtomicLong();
 
     @Inject
     public EventBatcher(OkHttpClient okHttpClient, Gson gson)
@@ -38,45 +46,91 @@ public class EventBatcher
 
     public void enqueue(Map<String, Object> event)
     {
-        queue.addLast(event);
-        int depth = queue.size();
-        if (depth >= WARN_QUEUE_SIZE)
+        synchronized (queue)
         {
-            log.warn("[SpoonWatch] Event queue depth is {}; events are being retained for retry", depth);
-        }
-        else
-        {
-            log.info("[SpoonWatch] Queued event: {}", gson.toJson(event));
+            if (queue.size() >= MAX_QUEUE_SIZE)
+            {
+                long dropped = droppedCount.incrementAndGet();
+                log.error("[SpoonWatch] Event queue is full ({}); dropped newest event {}. Total dropped: {}",
+                    MAX_QUEUE_SIZE, event.get("eventId"), dropped);
+                return;
+            }
+            queue.addLast(new LinkedHashMap<>(event));
+            log.info("[SpoonWatch] Queued event {}; queue depth: {}",
+                event.get("eventId"), queue.size());
         }
     }
 
     private void requeue(List<Map<String, Object>> batch)
     {
-        // Restore in reverse order at the front so older events remain ahead of newer ones.
-        for (int i = batch.size() - 1; i >= 0; i--)
+        synchronized (queue)
         {
-            queue.addFirst(batch.get(i));
+            // The failed older batch takes priority. If new arrivals filled the queue,
+            // evict newest queued events and account for every eviction explicitly.
+            for (int i = batch.size() - 1; i >= 0; i--)
+            {
+                if (queue.size() >= MAX_QUEUE_SIZE)
+                {
+                    Map<String, Object> evicted = queue.pollLast();
+                    if (evicted != null)
+                    {
+                        long dropped = droppedCount.incrementAndGet();
+                        log.error("[SpoonWatch] Queue overflow while restoring failed batch; evicted newest event {}. Total dropped: {}",
+                            evicted.get("eventId"), dropped);
+                    }
+                }
+                queue.addFirst(batch.get(i));
+                requeuedCount.incrementAndGet();
+            }
+            log.warn("[SpoonWatch] Requeued {} failed events; queued={}, requeued total={}, dropped total={}",
+                batch.size(), queue.size(), requeuedCount.get(), droppedCount.get());
         }
-        log.warn("[SpoonWatch] Requeued {} events; queue depth is now {}", batch.size(), queue.size());
+    }
+
+    public int getQueuedCount()
+    {
+        synchronized (queue)
+        {
+            return queue.size();
+        }
+    }
+
+    public long getDroppedCount()
+    {
+        return droppedCount.get();
+    }
+
+    public long getRequeuedCount()
+    {
+        return requeuedCount.get();
+    }
+
+    public long getSentCount()
+    {
+        return sentCount.get();
     }
 
     public void flush(String serverUrl, String groupCode, String apiToken)
     {
-        if (queue.isEmpty() || groupCode == null || groupCode.trim().isEmpty()
+        if (groupCode == null || groupCode.trim().isEmpty()
             || serverUrl == null || serverUrl.trim().isEmpty()
-            || apiToken == null || apiToken.trim().isEmpty())
+            || apiToken == null || apiToken.trim().isEmpty()
+            || !inFlight.compareAndSet(false, true))
         {
             return;
         }
 
         List<Map<String, Object>> batch = new ArrayList<>();
-        Map<String, Object> item;
-        while ((item = queue.pollFirst()) != null)
+        synchronized (queue)
         {
-            batch.add(item);
+            while (batch.size() < MAX_BATCH_SIZE && !queue.isEmpty())
+            {
+                batch.add(queue.removeFirst());
+            }
         }
         if (batch.isEmpty())
         {
+            inFlight.set(false);
             return;
         }
 
@@ -84,19 +138,28 @@ public class EventBatcher
         wrapper.put("groupCode", groupCode.trim());
         wrapper.put("events", batch);
         String payload = gson.toJson(wrapper);
-        Request request = new Request.Builder()
-            .url(serverUrl.trim())
-            .header("Authorization", "Bearer " + apiToken.trim())
-            .post(RequestBody.create(JSON, payload))
-            .build();
+        try
+        {
+            Request request = new Request.Builder()
+                .url(serverUrl.trim())
+                .header("Authorization", "Bearer " + apiToken.trim())
+                .post(RequestBody.create(JSON, payload))
+                .build();
 
-        okHttpClient.newCall(request).enqueue(new Callback()
+            okHttpClient.newCall(request).enqueue(new Callback()
         {
             @Override
             public void onFailure(Call call, IOException e)
             {
-                log.warn("[SpoonWatch] Failed to sync {} events; retaining for retry", batch.size(), e);
-                requeue(batch);
+                try
+                {
+                    log.warn("[SpoonWatch] Failed to sync {} events; retaining them for retry", batch.size(), e);
+                    requeue(batch);
+                }
+                finally
+                {
+                    inFlight.set(false);
+                }
             }
 
             @Override
@@ -109,9 +172,40 @@ public class EventBatcher
                         log.warn("[SpoonWatch] Server returned HTTP {}; retaining {} events for retry",
                             response.code(), batch.size());
                         requeue(batch);
+                        return;
+                    }
+                    sentCount.addAndGet(batch.size());
+                    if (response.body() != null)
+                    {
+                        try
+                        {
+                            JsonObject result = gson.fromJson(response.body().string(), JsonObject.class);
+                            if (result != null)
+                            {
+                                log.info("[SpoonWatch] Sync complete: accepted={}, deduplicated={}, queued={}, dropped={}",
+                                    result.has("accepted") ? result.get("accepted").getAsInt() : batch.size(),
+                                    result.has("deduplicated") ? result.get("deduplicated").getAsInt() : 0,
+                                    getQueuedCount(), getDroppedCount());
+                            }
+                        }
+                        catch (Exception parseError)
+                        {
+                            log.debug("[SpoonWatch] Could not parse sync response summary", parseError);
+                        }
                     }
                 }
+                finally
+                {
+                    inFlight.set(false);
+                }
             }
-        });
+            });
+        }
+        catch (RuntimeException e)
+        {
+            log.error("[SpoonWatch] Could not create or queue event batch; retaining {} events", batch.size(), e);
+            requeue(batch);
+            inFlight.set(false);
+        }
     }
 }

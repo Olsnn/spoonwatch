@@ -1,22 +1,51 @@
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
+from uuid import UUID
+import asyncio
 from pathlib import Path
+import logging
 from typing import Dict, List, Literal, Optional
 import hmac
 import json
 import os
 import sqlite3
+import urllib.error
 import urllib.request
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictInt, StrictStr, validator
 
-app = FastAPI()
 DB_PATH = Path(__file__).parent / "spoonwatch.db"
 MAX_BODY_BYTES = 1_048_576
 MAX_BATCH_EVENTS = 100
 MAX_ITEMS_PER_EVENT = 100
 MAX_GP = 2_000_000_000_000
+MAX_OUTBOX_ATTEMPTS = 10
+OUTBOX_POLL_SECONDS = 2
+logger = logging.getLogger("spoonwatch.outbox")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    init_db()
+    with sqlite3.connect(DB_PATH, timeout=10) as conn:
+        # Recover work leased by a process that stopped before recording its result.
+        conn.execute("UPDATE discord_outbox SET status = 'pending' WHERE status = 'sending'")
+        conn.commit()
+    worker = asyncio.create_task(discord_outbox_worker())
+    try:
+        yield
+    finally:
+        worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(lifespan=lifespan)
 
 # Load the optional local .env before validating deployment configuration.
 env_file = Path(__file__).parent.parent / ".env"
@@ -88,6 +117,19 @@ class EventPayload(BaseModel):
     createdAt: Optional[StrictStr] = Field(default=None, max_length=64)
     totalValue: StrictInt = Field(default=0, ge=0, le=MAX_GP)
     items: List[EventItem] = Field(default_factory=list, max_items=MAX_ITEMS_PER_EVENT)
+    eventId: Optional[StrictStr] = Field(default=None, min_length=36, max_length=36)
+
+    @validator("eventId")
+    def validate_event_id(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        try:
+            parsed = UUID(value)
+        except (ValueError, AttributeError) as exc:
+            raise ValueError("eventId must be a UUID") from exc
+        if str(parsed) != value.lower():
+            raise ValueError("eventId must use canonical UUID format")
+        return str(parsed)
 
     @validator("rsn")
     def normalize_rsn(cls, value: str) -> str:
@@ -204,20 +246,186 @@ def require_group_access(requested_group: str, allowed_groups: set) -> str:
 
 
 def init_db():
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                group_code TEXT NOT NULL,
-                rsn TEXT,
-                event_type TEXT,
-                source TEXT,
-                total_value INTEGER,
-                payload_json TEXT NOT NULL,
-                received_at TEXT NOT NULL
-            )
-        """)
+    """Apply additive, transactional SQLite migrations without rewriting legacy rows."""
+    with sqlite3.connect(DB_PATH, timeout=10) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > 2:
+            raise RuntimeError(f"Database schema version {version} is newer than this application")
+
+        if version < 1:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    group_code TEXT NOT NULL,
+                    rsn TEXT,
+                    event_type TEXT,
+                    source TEXT,
+                    total_value INTEGER,
+                    payload_json TEXT NOT NULL,
+                    received_at TEXT NOT NULL
+                )
+            """)
+            conn.execute("PRAGMA user_version = 1")
+            version = 1
+
+        if version < 2:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(events)")}
+            if "event_id" not in columns:
+                conn.execute("ALTER TABLE events ADD COLUMN event_id TEXT")
+            conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_events_group_event_id
+                ON events(group_code, event_id)
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS discord_outbox (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_row_id INTEGER NOT NULL REFERENCES events(id),
+                    payload_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(status IN ('pending', 'sending', 'sent', 'failed')),
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    next_attempt_at TEXT NOT NULL,
+                    last_error TEXT,
+                    created_at TEXT NOT NULL,
+                    sent_at TEXT
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_discord_outbox_due
+                ON discord_outbox(status, next_attempt_at, id)
+            """)
+            conn.execute("PRAGMA user_version = 2")
         conn.commit()
+
+
+def _claim_outbox_item():
+    now = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(DB_PATH, timeout=10) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT id, payload_json, attempts FROM discord_outbox
+               WHERE status = 'pending' AND next_attempt_at <= ?
+               ORDER BY id LIMIT 1""",
+            (now,),
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        changed = conn.execute(
+            "UPDATE discord_outbox SET status = 'sending', attempts = attempts + 1 WHERE id = ? AND status = 'pending'",
+            (row[0],),
+        ).rowcount
+        conn.commit()
+        if not changed:
+            return None
+        return {"id": row[0], "payload": row[1], "attempt": row[2] + 1}
+
+
+def _send_discord_webhook(webhook_url: str, payload_json: str):
+    request = urllib.request.Request(
+        webhook_url,
+        data=payload_json.encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "SpoonWatch"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            response.read()
+            return {"ok": 200 <= response.status < 300, "status": response.status}
+    except urllib.error.HTTPError as exc:
+        retry_after = exc.headers.get("Retry-After")
+        return {"ok": False, "status": exc.code, "retry_after": retry_after, "error": f"HTTP {exc.code}"}
+    except Exception as exc:
+        return {"ok": False, "status": None, "error": str(exc)[:500]}
+
+
+def _retry_delay(result, attempt: int) -> int:
+    if result.get("status") == 429:
+        raw = result.get("retry_after")
+        if raw:
+            try:
+                return max(1, min(3600, int(float(raw) + 0.999)))
+            except ValueError:
+                try:
+                    when = parsedate_to_datetime(raw)
+                    return max(1, min(3600, int((when - datetime.now(timezone.utc)).total_seconds())))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+    return min(3600, 5 * (2 ** min(attempt - 1, 9)))
+
+
+def _finish_outbox_item(item, result):
+    now = datetime.now(timezone.utc)
+    if result.get("ok"):
+        with sqlite3.connect(DB_PATH, timeout=10) as conn:
+            conn.execute(
+                "UPDATE discord_outbox SET status = 'sent', sent_at = ?, last_error = NULL WHERE id = ?",
+                (now.isoformat(), item["id"]),
+            )
+            conn.commit()
+        return
+
+    status = result.get("status")
+    transient = status is None or status in (408, 425, 429) or status >= 500
+    terminal = not transient or item["attempt"] >= MAX_OUTBOX_ATTEMPTS
+    if terminal:
+        new_status = "failed"
+        next_attempt = now.isoformat()
+    else:
+        new_status = "pending"
+        next_attempt = (now + timedelta(seconds=_retry_delay(result, item["attempt"]))).isoformat()
+    with sqlite3.connect(DB_PATH, timeout=10) as conn:
+        conn.execute(
+            """UPDATE discord_outbox
+               SET status = ?, next_attempt_at = ?, last_error = ?
+               WHERE id = ?""",
+            (new_status, next_attempt, result.get("error", "Webhook delivery failed")[:500], item["id"]),
+        )
+        conn.commit()
+
+
+async def discord_outbox_worker():
+    while True:
+        webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+        if not webhook_url:
+            await asyncio.sleep(OUTBOX_POLL_SECONDS)
+            continue
+        try:
+            item = _claim_outbox_item()
+        except Exception:
+            logger.exception("Unable to claim Discord outbox work")
+            await asyncio.sleep(OUTBOX_POLL_SECONDS)
+            continue
+        if item is None:
+            await asyncio.sleep(OUTBOX_POLL_SECONDS)
+            continue
+        try:
+            result = await asyncio.to_thread(_send_discord_webhook, webhook_url, item["payload"])
+            _finish_outbox_item(item, result)
+        except Exception:
+            logger.exception("Discord outbox worker failed while processing row %s", item["id"])
+            # A DB/worker error must not kill the lifespan task. A restart also
+            # recovers rows left as sending.
+            try:
+                with sqlite3.connect(DB_PATH, timeout=10) as conn:
+                    conn.execute(
+                        """UPDATE discord_outbox
+                           SET status = 'pending',
+                               next_attempt_at = ?,
+                               last_error = ?
+                           WHERE id = ? AND status = 'sending'""",
+                        (
+                            (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat(),
+                            "Outbox worker internal error",
+                            item["id"],
+                        ),
+                    )
+                    conn.commit()
+            except Exception:
+                logger.exception("Unable to restore Discord outbox row %s", item["id"])
+                await asyncio.sleep(OUTBOX_POLL_SECONDS)
 
 
 init_db()
@@ -228,13 +436,24 @@ async def receive_events(batch: EventBatch, allowed_groups: set = Depends(author
     group_code = require_group_access(batch.groupCode, allowed_groups)
     now = datetime.now(timezone.utc).isoformat()
     events = [event.dict(exclude_none=True) for event in batch.events]
+    accepted = 0
+    deduplicated = 0
+    webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
 
-    with sqlite3.connect(DB_PATH) as conn:
+    # Event insert and outbox enqueue commit atomically. Duplicate event IDs never
+    # produce a second notification. Legacy clients without eventId remain accepted.
+    with sqlite3.connect(DB_PATH, timeout=10) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
         for ev in events:
-            conn.execute(
-                "INSERT INTO events (group_code, rsn, event_type, source, total_value, payload_json, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            event_id = ev.get("eventId")
+            cursor = conn.execute(
+                """INSERT OR IGNORE INTO events
+                   (group_code, event_id, rsn, event_type, source, total_value, payload_json, received_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     group_code,
+                    event_id,
                     ev["rsn"],
                     ev["type"],
                     ev["source"],
@@ -243,24 +462,39 @@ async def receive_events(batch: EventBatch, allowed_groups: set = Depends(author
                     now,
                 ),
             )
-        conn.commit()
-        webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "")
-
-    if webhook_url:
-        for ev in events:
-            if ev["type"] == "LOOT" and ev.get("totalValue", 0) < DISCORD_MIN_GP:
+            if cursor.rowcount == 0:
+                deduplicated += 1
                 continue
-            msg = f"**{ev['rsn']} - {ev['type']}** | {ev['source']} ({ev.get('totalValue', 0):,} gp)"
-            req = urllib.request.Request(
-                webhook_url,
-                data=json.dumps({"content": msg}).encode(),
-                headers={"Content-Type": "application/json", "User-Agent": "SpoonWatch"},
-                method="POST",
-            )
-            urllib.request.urlopen(req, timeout=5)
 
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] Saved {len(events)} event(s) for an authorized group")
-    return {"status": "ok", "received": len(events)}
+            accepted += 1
+            event_row_id = cursor.lastrowid
+            meets_threshold = ev["type"] != "LOOT" or ev.get("totalValue", 0) >= DISCORD_MIN_GP
+            if webhook_url and meets_threshold:
+                message = (
+                    f"**{ev['rsn']} - {ev['type']}** | {ev['source']} "
+                    f"({ev.get('totalValue', 0):,} gp)"
+                )
+                if event_id:
+                    message += f" · event {event_id}"
+                outbox_payload = json.dumps({"content": message}, allow_nan=False)
+                conn.execute(
+                    """INSERT INTO discord_outbox
+                       (event_row_id, payload_json, status, attempts, next_attempt_at, created_at)
+                       VALUES (?, ?, 'pending', 0, ?, ?)""",
+                    (event_row_id, outbox_payload, now, now),
+                )
+        conn.commit()
+
+    print(
+        f"[{datetime.now().strftime('%H:%M:%S')}] Accepted {accepted}, "
+        f"deduplicated {deduplicated} event(s) for an authorized group"
+    )
+    return {
+        "status": "ok",
+        "received": len(events),
+        "accepted": accepted,
+        "deduplicated": deduplicated,
+    }
 
 
 @app.get("/events")
@@ -272,7 +506,7 @@ def get_events(
     group_code = require_group_access(groupCode.strip(), allowed_groups)
     with sqlite3.connect(DB_PATH) as conn:
         rows = conn.execute(
-            "SELECT id, group_code, rsn, event_type, source, total_value, payload_json, received_at FROM events WHERE group_code = ? ORDER BY id DESC LIMIT ?",
+            "SELECT id, group_code, rsn, event_type, source, total_value, payload_json, received_at, event_id FROM events WHERE group_code = ? ORDER BY id DESC LIMIT ?",
             (group_code, limit),
         ).fetchall()
 
@@ -290,6 +524,7 @@ def get_events(
                 "isEstimated": True,
                 "data": json.loads(row[6]),
                 "receivedAt": row[7],
+                "eventId": row[8],
             }
             for row in rows
         ],
