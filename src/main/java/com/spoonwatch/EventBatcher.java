@@ -36,6 +36,9 @@ public class EventBatcher
     private final AtomicLong droppedCount = new AtomicLong();
     private final AtomicLong requeuedCount = new AtomicLong();
     private final AtomicLong sentCount = new AtomicLong();
+    private final AtomicBoolean authPaused = new AtomicBoolean(false);
+    private final AtomicBoolean badEndpoint = new AtomicBoolean(false);
+    private final AtomicLong permanentRejectedCount = new AtomicLong();
 
     @Inject
     public EventBatcher(OkHttpClient okHttpClient, Gson gson)
@@ -56,7 +59,7 @@ public class EventBatcher
                 return;
             }
             queue.addLast(new LinkedHashMap<>(event));
-            log.info("[SpoonWatch] Queued event {}; queue depth: {}",
+            log.debug("[SpoonWatch] Queued event {}; queue depth: {}",
                 event.get("eventId"), queue.size());
         }
     }
@@ -105,17 +108,18 @@ public class EventBatcher
         return requeuedCount.get();
     }
 
-    public long getSentCount()
-    {
-        return sentCount.get();
-    }
+    public long getSentCount() { return sentCount.get(); }
+    public boolean isAuthPaused() { return authPaused.get(); }
+    public boolean hasBadEndpoint() { return badEndpoint.get(); }
+    public long getPermanentRejectedCount() { return permanentRejectedCount.get(); }
+    public void resumeAfterConfigurationChange() { authPaused.set(false); badEndpoint.set(false); }
 
     public void flush(String serverUrl, String groupCode, String apiToken)
     {
         if (groupCode == null || groupCode.trim().isEmpty()
             || serverUrl == null || serverUrl.trim().isEmpty()
             || apiToken == null || apiToken.trim().isEmpty()
-            || !inFlight.compareAndSet(false, true))
+            || authPaused.get() || badEndpoint.get() || !inFlight.compareAndSet(false, true))
         {
             return;
         }
@@ -141,7 +145,7 @@ public class EventBatcher
         try
         {
             Request request = new Request.Builder()
-                .url(serverUrl.trim())
+                .url(ServerUrls.events(serverUrl))
                 .header("Authorization", "Bearer " + apiToken.trim())
                 .post(RequestBody.create(JSON, payload))
                 .build();
@@ -169,9 +173,11 @@ public class EventBatcher
                 {
                     if (!response.isSuccessful())
                     {
-                        log.warn("[SpoonWatch] Server returned HTTP {}; retaining {} events for retry",
-                            response.code(), batch.size());
-                        requeue(batch);
+                        int status = response.code();
+                        if (status == 401 || status == 403) { authPaused.set(true); log.error("[SpoonWatch] Delivery paused after HTTP {}; check token/group configuration.", status); }
+                        else if (status == 404) { badEndpoint.set(true); log.error("[SpoonWatch] Delivery paused: event endpoint returned 404."); }
+                        else if (status == 422) { permanentRejectedCount.addAndGet(batch.size()); log.error("[SpoonWatch] Quarantined {} rejected events: {}", batch.size(), batch.stream().map(e -> String.valueOf(e.get("eventId"))).collect(java.util.stream.Collectors.joining(", "))); }
+                        else { log.warn("[SpoonWatch] Transient HTTP {}; retaining {} events", status, batch.size()); requeue(batch); }
                         return;
                     }
                     sentCount.addAndGet(batch.size());

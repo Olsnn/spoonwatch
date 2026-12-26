@@ -18,7 +18,7 @@ public interface SpoonWatchConfig extends Config
     @ConfigItem(
         keyName = "serverUrl",
         name = "Server URL",
-        description = "URL of your SpoonWatch backend /events endpoint.",
+        description = "SpoonWatch base URL (or /events URL); HTTPS required except localhost.",
         position = 1
     )
     default String serverUrl()

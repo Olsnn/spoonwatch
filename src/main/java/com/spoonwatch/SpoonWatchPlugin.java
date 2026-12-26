@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import javax.inject.Inject;
@@ -63,6 +64,7 @@ public class SpoonWatchPlugin extends Plugin
 	private OkHttpClient okHttpClient;
 
 	private ScheduledExecutorService scheduler;
+	private ScheduledFuture<?> pollTask;
 	private SpoonWatchPanel panel;
 	private NavigationButton navButton;
 
@@ -94,7 +96,7 @@ public class SpoonWatchPlugin extends Plugin
 			.build();
 		clientToolbar.addNavigation(navButton);
 
-		scheduler.scheduleAtFixedRate(
+		pollTask = scheduler.scheduleAtFixedRate(
 			() -> {
 				batcher.flush(config.serverUrl(), config.groupCode(), config.apiToken());
 				panel.syncConfig(config.serverUrl(), config.groupCode(), config.apiToken());
@@ -114,9 +116,11 @@ public class SpoonWatchPlugin extends Plugin
 		}
 		if (scheduler != null)
 		{
-			scheduler.shutdownNow();
+			if (pollTask != null) { pollTask.cancel(false); pollTask = null; }
+			scheduler.shutdown();
 		}
-		batcher.flush(config.serverUrl(), config.groupCode(), config.apiToken());
+		log.info("SpoonWatch stopped with {} queued events; shutdown delivery is not guaranteed.", batcher.getQueuedCount());
+		if (panel != null) { panel.setOnManualRefresh(null); panel = null; }
 		log.info("SpoonWatch stopped!");
 	}
 
@@ -163,8 +167,10 @@ public class SpoonWatchPlugin extends Plugin
 		for (ItemStack item : items)
 		{
 			long price = itemManager.getItemPrice(item.getId());
-			long stackValue = price * item.getQuantity();
-			totalValue += stackValue;
+			long stackValue;
+			try { stackValue = Math.multiplyExact(price, (long) item.getQuantity()); totalValue = Math.addExact(totalValue, stackValue); }
+			catch (ArithmeticException overflow) { log.warn("Skipping loot event due to GP arithmetic overflow"); return; }
+			if (stackValue < 0 || stackValue > 2_000_000_000_000L || totalValue > 2_000_000_000_000L) { log.warn("Skipping loot event outside accepted GP bounds"); return; }
 
 			Map<String, Object> entry = new HashMap<>();
 			entry.put("id", item.getId());
